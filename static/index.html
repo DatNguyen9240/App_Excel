@@ -141,9 +141,10 @@
         <div class="form-group">
           <label class="field-label" for="extractionMode">Thuật toán nhận diện bảng</label>
           <select id="extractionMode" class="select-input">
-            <option value="auto" selected>Tự động thông minh (Khuyên dùng)</option>
-            <option value="lines">Bảng có đường kẻ (Hóa đơn, Biểu mẫu)</option>
-            <option value="text">Bảng không đường kẻ (Sao kê, Báo cáo)</option>
+            <option value="exact_layout" selected>Giữ nguyên bố cục gốc 1:1 (Gộp ô, viền, ảnh/QR giống PDF)</option>
+            <option value="auto">Chỉ lấy bảng dữ liệu — Tự động</option>
+            <option value="lines">Chỉ lấy bảng có đường kẻ (Lines)</option>
+            <option value="text">Chỉ lấy bảng không đường kẻ (Text)</option>
             <option value="layout_text">Toàn bộ văn bản theo dòng & cột</option>
             <option value="gemini_ocr">AI OCR — Gemini Vision (Cho PDF Scan/Ảnh)</option>
           </select>

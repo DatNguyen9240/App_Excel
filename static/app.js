@@ -496,25 +496,41 @@ async function convertBatchCloud(selectedOutput) {
   const elapsedMs = Math.round(performance.now() - started);
 
   // Build preview structure matching local mode
-  const previewResults = validResults.map((res) => ({
-    filename: res.filename,
-    page_count: res.page_count,
-    pages_processed: res.pages_processed,
-    pdf_type: res.pdf_type,
-    methods_used: res.methods_used,
-    warnings: res.warnings,
-    total_tables: res.total_tables,
-    total_rows: res.total_rows,
-    tables: (res.tables || []).map((t) => ({
-      title: t.title,
-      page_start: t.page_start,
-      page_end: t.page_end,
-      total_rows: t.rows.length,
-      total_cols: t.rows.reduce((m, r) => Math.max(m, r.length), 0),
-      rows: t.rows.slice(0, 80),
-      truncated: t.rows.length > 80,
-    })),
-  }));
+  const previewResults = validResults.map((res) => {
+    let layoutPreview = null;
+    if (res.layout) {
+      const ly = res.layout;
+      const maxPrevRows = 100;
+      layoutPreview = {
+        num_rows: Math.min(ly.num_rows, maxPrevRows),
+        total_rows: ly.num_rows,
+        num_cols: ly.num_cols,
+        truncated: ly.num_rows > maxPrevRows,
+        cells: (ly.cells || []).filter((c) => c.row_start <= maxPrevRows),
+        images: (ly.images || []).filter((img) => img.row_start <= maxPrevRows),
+      };
+    }
+    return {
+      filename: res.filename,
+      page_count: res.page_count,
+      pages_processed: res.pages_processed,
+      pdf_type: res.pdf_type,
+      methods_used: res.methods_used,
+      warnings: res.warnings,
+      total_tables: res.total_tables,
+      total_rows: res.total_rows,
+      layout: layoutPreview,
+      tables: (res.tables || []).map((t) => ({
+        title: t.title,
+        page_start: t.page_start,
+        page_end: t.page_end,
+        total_rows: t.rows.length,
+        total_cols: t.rows.reduce((m, r) => Math.max(m, r.length), 0),
+        rows: t.rows.slice(0, 80),
+        truncated: t.rows.length > 80,
+      })),
+    };
+  });
 
   const downloadFiles =
     selectedOutput === "separate" && validResults.length > 1
@@ -646,6 +662,92 @@ function renderResults(job) {
   renderPreviewTable(job.results[state.activePreviewIndex]);
 }
 
+function renderExactLayoutPreview(ly) {
+  const numRows = ly.num_rows || 0;
+  const numCols = ly.num_cols || 1;
+  const startMap = new Map();
+  const covered = new Set();
+
+  for (const c of ly.cells || []) {
+    const r0 = c.row_start;
+    const r1 = Math.min(c.row_end, numRows);
+    const c0 = c.col_start;
+    const c1 = Math.min(c.col_end, numCols);
+    if (r0 > numRows || c0 > numCols) continue;
+    startMap.set(`${r0},${c0}`, { ...c, row_end: r1, col_end: c1 });
+    for (let r = r0; r <= r1; r++) {
+      for (let col = c0; col <= c1; col++) {
+        if (r !== r0 || col !== c0) covered.add(`${r},${col}`);
+      }
+    }
+  }
+
+  const imgMap = new Map();
+  for (const img of ly.images || []) {
+    const key = `${img.row_start},${img.col_start}`;
+    if (!imgMap.has(key)) imgMap.set(key, []);
+    imgMap.get(key).push(img);
+  }
+
+  let rowsHtml = "";
+  for (let r = 1; r <= numRows; r++) {
+    let tds = `<td class="col-rownum">${r}</td>`;
+    for (let col = 1; col <= numCols; col++) {
+      const key = `${r},${col}`;
+      if (covered.has(key)) continue;
+      const cell = startMap.get(key);
+      const imgs = imgMap.get(key) || [];
+      const imgHtml = imgs
+        .map((im) => `<img class="cell-qr" src="data:image/png;base64,${im.png_b64}" alt="QR/Image" />`)
+        .join("");
+
+      if (cell) {
+        const rs = cell.row_end - cell.row_start + 1;
+        const cs = cell.col_end - cell.col_start + 1;
+        const attrs = [
+          rs > 1 ? `rowspan="${rs}"` : "",
+          cs > 1 ? `colspan="${cs}"` : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const styles = [
+          cell.align ? `text-align:${cell.align}` : "",
+          cell.bold ? "font-weight:700" : "",
+          cell.fill_color ? `background:#${cell.fill_color}` : "",
+          cell.text_color ? `color:#${cell.text_color}` : "",
+        ]
+          .filter(Boolean)
+          .join(";");
+        const val = cell.value !== undefined ? cell.value : cell.text;
+        const display =
+          typeof val === "number" ? val.toLocaleString("vi-VN") : escapeHtml(val ?? "");
+        const cls = cell.bordered ? "has-border" : "";
+        tds += `<td class="${cls}" ${attrs} style="${styles}">${display}${imgHtml}</td>`;
+      } else {
+        tds += `<td>${imgHtml}</td>`;
+      }
+    }
+    rowsHtml += `<tr>${tds}</tr>`;
+  }
+
+  const truncNote = ly.truncated
+    ? `<span>Hiển thị ${numRows} / ${ly.total_rows} dòng đầu (file Excel chứa đủ ${ly.total_rows} dòng)</span>`
+    : `<span>${numRows} dòng × ${numCols} cột • Giữ nguyên bố cục 1:1 (có gộp ô & viền gốc)</span>`;
+
+  return `
+    <div class="preview-table-block">
+      <div class="preview-table-title">
+        <span>Bố cục gốc 1:1</span>
+        ${truncNote}
+      </div>
+      <div class="table-scroll" style="max-height: 520px;">
+        <table class="exact-layout-table">
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
 function renderPreviewTable(item) {
   if (!item) {
     previewBody.innerHTML = "";
@@ -658,6 +760,11 @@ function renderPreviewTable(item) {
   } else {
     previewWarnings.classList.add("hidden");
     previewWarnings.innerHTML = "";
+  }
+
+  if (item.layout && item.layout.cells && item.layout.cells.length > 0) {
+    previewBody.innerHTML = renderExactLayoutPreview(item.layout);
+    return;
   }
 
   if (!item.tables || item.tables.length === 0) {

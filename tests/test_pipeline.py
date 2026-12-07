@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
 from app import app
 from core.clipboard_win import expand_pdf_paths, parse_paths_from_text, read_pdf_files_from_clipboard
 from core.excel_writer import write_batch_to_excel
+from core.layout_extractor import smart_unwrap_text
 from core.pdf_extractor import ExtractionOptions, extract_pdf, inspect_pdf, parse_smart_number
 
 ARIAL_FONT = r"C:\Windows\Fonts\arial.ttf"
@@ -120,6 +121,189 @@ def _create_sample_pdfs(tmp_dir: Path) -> dict[str, Path]:
     paths["borderless"] = p3
 
     return paths
+
+
+def test_smart_unwrap_production_card_samples() -> None:
+    cases = [
+        ("8018991CTIA05-0\n3", "8018991CTIA05-03"),
+        ("2026-11-1\n4", "2026-11-14"),
+        ("進站 Vào trạ\nm", "進站 Vào trạm"),
+        ("完工日\nNgày hoà\nn thành", "完工日\nNgày hoàn thành"),
+        ("完⼯數\nSố lượng\nhoàn thàn\nh", "完工數\nSố lượng hoàn thành"),
+        ("作業員\nnhân vi\nên tác n\nghiệp", "作業員\nnhân viên tác nghiệp"),
+        ("移轉員\nNgười c\nhuyển đ\nổi", "移轉員\nNgười chuyển đổi"),
+        ("铣床攻牙 PHAY TẠ\nO REN", "铣床攻牙 PHAY TẠO REN"),
+        ("油压去披锋1 KHỬ\nBAVIA BẰNG THỦ\nY LỰC1", "油压去披锋1 KHỬ BAVIA BẰNG THỦY LỰC1"),
+        ("吹铁屑1 THỔI MẠ\nT SẮT LẦN 1", "吹铁屑1 THỔI MẠT SẮT LẦN 1"),
+        ("锁螺栓 BẮT BU LÔ\nNG", "锁螺栓 BẮT BU LÔNG"),
+        ("拆螺栓 THÁO BU L\nÔNG", "拆螺栓 THÁO BU LÔNG"),
+        ("振动研磨 MÀI RU\nNG", "振动研磨 MÀI RUNG"),
+        ("喷丸 BẮN PEENIN\nG", "喷丸 BẮN PEENING"),
+        ("清牙 LÀM SẠCH R\nEN", "清牙 LÀM SẠCH REN"),
+        ("钻床去披锋1 KHỬ\nBAVIA BẰNG MÁ\nY KHOAN1", "钻床去披锋1 KHỬ BAVIA BẰNG MÁY KHOAN1"),
+        ("外圆磨1+平面1 M\nÀI TRÒN NGOÀI\n1+MẶT PHẲNG 1", "外圆磨1+平面1 MÀI TRÒN NGOÀI 1+MẶT PHẲNG 1"),
+        ("成品清洗 LÀM SẠ\nCH THÀNH PHẨ\nM", "成品清洗 LÀM SẠCH THÀNH PHẨM"),
+        ("工程順序\nThứ tự kỹ\nthuật", "工程順序\nThứ tự kỹ thuật"),
+        ("Lỗ lục giác\n六角孔", "Lỗ lục giác\n六角孔"),
+        ("長槽孔\nLỗ\nrãnh\ndài", "長槽孔\nLỗ rãnh dài"),
+    ]
+    for raw, expected in cases:
+        got = smart_unwrap_text(raw)
+        assert got == expected, f"Unwrap failed:\n  raw:      {raw!r}\n  expected: {expected!r}\n  got:      {got!r}"
+    print("[PASS] test_smart_unwrap_production_card_samples")
+
+
+def _create_production_card_replica(tmp_dir: Path) -> Path:
+    """Create a 2-page production card PDF with centered title, merged header cells, empty right columns on page 2, and a QR image."""
+    from PIL import Image, ImageDraw
+
+    pdf_path = tmp_dir / "production_card_33.pdf"
+    doc = pymupdf.open()
+    font_kwargs = {"fontname": "vi_arial", "fontfile": ARIAL_FONT} if os.path.exists(ARIAL_FONT) else {"fontname": "helv"}
+
+    # Generate a crisp synthetic QR code PNG
+    qr_img = Image.new("RGB", (60, 60), "white")
+    draw = ImageDraw.Draw(qr_img)
+    draw.rectangle([4, 4, 20, 20], fill="black")
+    draw.rectangle([8, 8, 16, 16], fill="white")
+    draw.rectangle([10, 10, 14, 14], fill="black")
+    draw.rectangle([40, 4, 56, 20], fill="black")
+    draw.rectangle([4, 40, 20, 56], fill="black")
+    for k in range(24, 54, 6):
+        draw.rectangle([k, k, k + 4, k + 4], fill="black")
+    qr_buf = io.BytesIO()
+    qr_img.save(qr_buf, format="PNG")
+    qr_bytes = qr_buf.getvalue()
+
+    # Page 1: Centered title + 6-column process table with 2-row merged header + QR image in last column
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_text((210, 40), "So yeu ly lich san xuat", fontsize=15, **font_kwargs)
+
+    x0, y0 = 35, 70
+    col_w = [40, 55, 165, 90, 90, 80]  # 6 columns
+    xs = [x0]
+    for w in col_w:
+        xs.append(xs[-1] + w)
+
+    # Row Ys: 2-row header (y=70..95, 95..120) where col 4 splits into Vao tram / Xuat tram, others merge vertically!
+    ys_p1 = [70, 95, 120, 155, 190]
+    sh = p1.new_shape()
+    # Outer box
+    sh.draw_rect(pymupdf.Rect(xs[0], ys_p1[0], xs[-1], ys_p1[-1]))
+    # Vertical lines
+    for x in xs[1:-1]:
+        sh.draw_line((x, ys_p1[0]), (x, ys_p1[-1]))
+    # Horizontal line at y=95 ONLY across column 4 (creating vertical merges in cols 0,1,2,3,5!)
+    sh.draw_line((xs[4], ys_p1[1]), (xs[5], ys_p1[1]))
+    # Full horizontal lines for rows below header
+    for y in ys_p1[2:-1]:
+        sh.draw_line((xs[0], y), (xs[-1], y))
+    sh.finish(color=(0, 0, 0), width=0.8)
+    sh.commit()
+
+    # Header text
+    p1.insert_textbox(pymupdf.Rect(xs[0] + 3, 75, xs[1] - 3, 118), "STT", fontsize=10, **font_kwargs)
+    p1.insert_textbox(pymupdf.Rect(xs[1] + 3, 75, xs[2] - 3, 118), "Nguon", fontsize=10, **font_kwargs)
+    p1.insert_textbox(pymupdf.Rect(xs[2] + 3, 75, xs[3] - 3, 118), "Ten quy trinh", fontsize=10, **font_kwargs)
+    p1.insert_textbox(pymupdf.Rect(xs[3] + 3, 75, xs[4] - 3, 118), "Ghi chu", fontsize=10, **font_kwargs)
+    p1.insert_textbox(pymupdf.Rect(xs[4] + 3, 74, xs[5] - 3, 94), "Vao tram", fontsize=9, **font_kwargs)
+    p1.insert_textbox(pymupdf.Rect(xs[4] + 3, 99, xs[5] - 3, 119), "Xuat tram", fontsize=9, **font_kwargs)
+    p1.insert_textbox(pymupdf.Rect(xs[5] + 3, 75, xs[6] - 3, 118), "Ma QR", fontsize=10, **font_kwargs)
+
+    # Row 1 & Row 2 data + QR code in col 5
+    p1.insert_textbox(pymupdf.Rect(xs[0] + 3, 125, xs[1] - 3, 152), "1", fontsize=10, **font_kwargs)
+    p1.insert_textbox(pymupdf.Rect(xs[1] + 3, 125, xs[2] - 3, 152), "Tu lam", fontsize=10, **font_kwargs)
+    p1.insert_textbox(pymupdf.Rect(xs[2] + 3, 125, xs[3] - 3, 152), "CNC1", fontsize=10, **font_kwargs)
+    p1.insert_image(pymupdf.Rect(xs[5] + 20, 123, xs[5] + 52, 153), stream=qr_bytes)
+
+    p1.insert_textbox(pymupdf.Rect(xs[0] + 3, 160, xs[1] - 3, 187), "2", fontsize=10, **font_kwargs)
+    p1.insert_textbox(pymupdf.Rect(xs[1] + 3, 160, xs[2] - 3, 187), "Tu lam", fontsize=10, **font_kwargs)
+    p1.insert_textbox(pymupdf.Rect(xs[2] + 3, 160, xs[3] - 3, 187), "PHAY TẠ\nO REN", fontsize=10, **font_kwargs)
+
+    # Page 2: Continuation rows 3 & 4 with SAME 6 columns, where cols 3..5 are completely empty!
+    p2 = doc.new_page(width=595, height=842)
+    ys_p2 = [50, 85, 120]
+    sh2 = p2.new_shape()
+    sh2.draw_rect(pymupdf.Rect(xs[0], ys_p2[0], xs[-1], ys_p2[-1]))
+    for x in xs[1:-1]:
+        sh2.draw_line((x, ys_p2[0]), (x, ys_p2[-1]))
+    sh2.draw_line((xs[0], ys_p2[1]), (xs[-1], ys_p2[1]))
+    sh2.finish(color=(0, 0, 0), width=0.8)
+    sh2.commit()
+
+    p2.insert_textbox(pymupdf.Rect(xs[0] + 3, 55, xs[1] - 3, 82), "3", fontsize=10, **font_kwargs)
+    p2.insert_textbox(pymupdf.Rect(xs[1] + 3, 55, xs[2] - 3, 82), "Tu lam", fontsize=10, **font_kwargs)
+    p2.insert_textbox(pymupdf.Rect(xs[2] + 3, 55, xs[3] - 3, 82), "BẮT BU LÔ\nNG", fontsize=10, **font_kwargs)
+
+    p2.insert_textbox(pymupdf.Rect(xs[0] + 3, 90, xs[1] - 3, 117), "4", fontsize=10, **font_kwargs)
+    p2.insert_textbox(pymupdf.Rect(xs[1] + 3, 90, xs[2] - 3, 117), "Tu lam", fontsize=10, **font_kwargs)
+    p2.insert_textbox(pymupdf.Rect(xs[2] + 3, 90, xs[3] - 3, 117), "ĐÓNG GÓI", fontsize=10, **font_kwargs)
+
+    doc.save(str(pdf_path))
+    doc.close()
+    return pdf_path
+
+
+def test_exact_layout_1to1_production_card(tmp_dir: Path) -> None:
+    card_pdf = _create_production_card_replica(tmp_dir)
+    res = extract_pdf(str(card_pdf), ExtractionOptions(mode="exact_layout", smart_numbers=True))
+    assert "layout" in res
+    layout = res["layout"]
+    assert layout["num_cols"] == 6, f"Expected 6 columns, got {layout['num_cols']}"
+    assert len(layout["images"]) >= 1, "Expected embedded QR image to be extracted"
+
+    # Write Excel in exact_layout mode and inspect every detail
+    out_dir = tmp_dir / "out_exact"
+    bundle = write_batch_to_excel([res], str(out_dir), output_mode="separate", bundle_name="Card33")
+    wb = load_workbook(bundle["primary_download"])
+    ws = wb.active
+
+    # 1. Verify merged cells exist (centered title + vertical header merges in cols 0,1,2,3,5)
+    assert len(ws.merged_cells.ranges) >= 5, f"Expected >=5 merged ranges, got {len(ws.merged_cells.ranges)}"
+
+    # 2. Verify NO fake "Trang 1 - Bảng" or "Trang 2" divider text exists anywhere!
+    all_vals = [
+        str(cell.value or "")
+        for row in ws.iter_rows()
+        for cell in row
+        if cell.value is not None
+    ]
+    assert not any("Trang 1" in v or "Trang 2" in v for v in all_vals), f"Found unwanted divider text: {all_vals}"
+
+    # 3. Verify mid-word broken Vietnamese text was cleanly repaired
+    assert any("PHAY TẠO REN" in v for v in all_vals), f"Expected repaired 'PHAY TẠO REN' in {all_vals}"
+    assert any("BẮT BU LÔNG" in v for v in all_vals), f"Expected repaired 'BẮT BU LÔNG' in {all_vals}"
+
+    # 4. Verify continuation row '3' does NOT get forced dark-navy header fill!
+    for row in ws.iter_rows():
+        if row[0].value == 3:
+            fill_rgb = row[0].fill.start_color.rgb if row[0].fill and row[0].fill.fill_type else None
+            assert fill_rgb != "001E3A5F" and fill_rgb != "FF1E3A5F", "Row 3 should not have forced navy header fill!"
+
+    # 5. Verify embedded QR image was written to worksheet
+    assert len(ws._images) >= 1, "Expected QR code image embedded in Excel worksheet"
+
+    # 6. Verify exact_layout also works seamlessly via Vercel stateless endpoints!
+    client = TestClient(app)
+    r_ext = client.post(
+        "/api/extract-stateless",
+        files={"file": (card_pdf.name, card_pdf.read_bytes(), "application/pdf")},
+        data={"mode": "exact_layout"},
+    )
+    assert r_ext.status_code == 200, r_ext.text
+    ext_json = r_ext.json()
+    assert ext_json.get("layout") and len(ext_json["layout"]["images"]) >= 1
+
+    r_exp = client.post(
+        "/api/export-stateless",
+        json={"results": [ext_json], "output_mode": "separate", "bundle_name": "Card33Cloud"},
+    )
+    assert r_exp.status_code == 200
+    wb_cloud = load_workbook(io.BytesIO(r_exp.content))
+    assert len(wb_cloud.active.merged_cells.ranges) >= 5
+    assert len(wb_cloud.active._images) >= 1
+
+    print("[PASS] test_exact_layout_1to1_production_card")
 
 
 def test_smart_number_parsing() -> None:
@@ -370,11 +554,13 @@ def test_stateless_vercel_endpoints(sample_pdfs: dict[str, Path]) -> None:
 
 def main() -> None:
     test_smart_number_parsing()
+    test_smart_unwrap_production_card_samples()
     with tempfile.TemporaryDirectory(prefix="pdf_excel_test_") as td:
         tmp_dir = Path(td)
         sample_pdfs = _create_sample_pdfs(tmp_dir)
         test_clipboard_path_helpers(tmp_dir, sample_pdfs)
         test_extraction_and_excel_modes(tmp_dir, sample_pdfs)
+        test_exact_layout_1to1_production_card(tmp_dir)
         test_fastapi_endpoints(tmp_dir, sample_pdfs)
         test_stateless_vercel_endpoints(sample_pdfs)
     print("\nALL TESTS PASSED SUCCESSFULLY!")

@@ -9,8 +9,10 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
-import pymupdf
 import pdfplumber
+import pymupdf
+
+from core.layout_extractor import extract_pdf_exact_layout, smart_unwrap_text
 
 # Illegal XML 1.0 control characters rejected by openpyxl
 _ILLEGAL_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -19,7 +21,7 @@ _MULTI_SPACE_RE = re.compile(r"[ \t]+")
 
 @dataclass
 class ExtractionOptions:
-    mode: str = "auto"  # auto | lines | text | layout_text | gemini_ocr
+    mode: str = "exact_layout"  # exact_layout | auto | lines | text | layout_text | gemini_ocr
     merge_multipage: bool = True
     dedupe_headers: bool = True
     smart_numbers: bool = True
@@ -30,20 +32,8 @@ class ExtractionOptions:
 
 
 def clean_cell_text(value: Any) -> str:
-    """Normalize Vietnamese Unicode (NFC), clean whitespace and strip XML control chars."""
-    if value is None:
-        return ""
-    text = str(value)
-    text = _ILLEGAL_XML_RE.sub("", text)
-    text = unicodedata.normalize("NFC", text)
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    lines = [_MULTI_SPACE_RE.sub(" ", ln).strip() for ln in text.split("\n")]
-    # Drop leading/trailing blank lines inside cell
-    while lines and not lines[0]:
-        lines.pop(0)
-    while lines and not lines[-1]:
-        lines.pop()
-    return "\n".join(lines)
+    """Normalize Vietnamese Unicode (NFC), fix Kangxi radicals, and repair mid-word PDF line wraps."""
+    return smart_unwrap_text(value)
 
 
 def parse_smart_number(text: str, locale: str = "auto") -> int | float | str:
@@ -209,8 +199,8 @@ def inspect_pdf(file_path: str) -> dict[str, Any]:
         doc.close()
 
 
-def _clean_table(raw_table: list[list[Any]]) -> list[list[str]]:
-    """Clean cell values and trim completely empty rows and columns."""
+def _clean_table(raw_table: list[list[Any]], keep_empty_cols: bool = False) -> list[list[str]]:
+    """Clean cell values and trim completely empty rows (optionally preserving empty grid columns)."""
     if not raw_table:
         return []
 
@@ -230,6 +220,9 @@ def _clean_table(raw_table: list[list[Any]]) -> list[list[str]]:
 
     if not rows:
         return []
+
+    if keep_empty_cols:
+        return rows
 
     # Remove columns that are completely empty across all rows
     keep_cols = [
@@ -385,8 +378,9 @@ def _extract_page_tables_pdfplumber(
             raw_tables = []
 
         valid_tables: list[list[list[str]]] = []
+        preserve_cols = strat_name in ("lines", "hybrid")
         for raw_tbl in raw_tables:
-            cleaned = _clean_table(raw_tbl)
+            cleaned = _clean_table(raw_tbl, keep_empty_cols=preserve_cols)
             is_ok, _ = _table_quality_score(cleaned)
             if is_ok:
                 valid_tables.append(cleaned)
@@ -501,11 +495,54 @@ def _merge_multipage_tables(
 
 
 def extract_pdf(file_path: str, options: ExtractionOptions | None = None) -> dict[str, Any]:
-    """Extract tables/structured rows from a PDF file."""
+    """Extract tables or 1:1 exact layout from a PDF file."""
     opts = options or ExtractionOptions()
     info = inspect_pdf(file_path)
     target_pages = parse_page_range(opts.page_range, info["page_count"])
     api_key = (opts.gemini_api_key or os.environ.get("GEMINI_API_KEY") or "").strip()
+
+    # 1:1 Exact Layout Mode (default for forms, production cards, invoices, multi-page bordered tables)
+    if opts.mode == "exact_layout" and not (info["is_scanned"] and api_key):
+        layout = extract_pdf_exact_layout(
+            file_path,
+            target_pages=target_pages,
+            dedupe_headers=opts.dedupe_headers,
+        )
+        if opts.smart_numbers:
+            for c in layout["cells"]:
+                c["value"] = parse_smart_number(c["text"], locale=opts.number_locale)
+        else:
+            for c in layout["cells"]:
+                c["value"] = c["text"]
+
+        preview_rows = layout.get("preview_rows") or []
+        tables_summary = (
+            [
+                {
+                    "title": "Bố cục gốc 1:1",
+                    "page_start": target_pages[0],
+                    "page_end": target_pages[-1],
+                    "rows": preview_rows,
+                }
+            ]
+            if preview_rows
+            else []
+        )
+        return {
+            "filename": info["filename"],
+            "path": info["path"],
+            "file_size": info["file_size"],
+            "page_count": info["page_count"],
+            "pages_processed": len(target_pages),
+            "is_scanned": info["is_scanned"],
+            "pdf_type": info["pdf_type"],
+            "methods_used": ["exact_layout"],
+            "warnings": layout.get("warnings", []),
+            "tables": tables_summary,
+            "layout": layout,
+            "total_tables": 1 if layout.get("cells") else 0,
+            "total_rows": layout.get("num_rows", 0),
+        }
 
     raw_tables: list[dict[str, Any]] = []
     methods_used: set[str] = set()

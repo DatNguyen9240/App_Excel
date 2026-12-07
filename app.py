@@ -73,7 +73,7 @@ class AddPathsRequest(BaseModel):
 
 class ConvertRequest(BaseModel):
     file_ids: list[str]
-    mode: str = "auto"  # auto | lines | text | layout_text | gemini_ocr
+    mode: str = "exact_layout"  # exact_layout | auto | lines | text | layout_text | gemini_ocr
     output_mode: str = "separate"  # separate | multi_sheet | single_sheet
     merge_multipage: bool = True
     dedupe_headers: bool = True
@@ -148,7 +148,7 @@ def health() -> dict[str, Any]:
 @app.post("/api/extract-stateless")
 async def extract_stateless(
     file: UploadFile = File(...),
-    mode: str = Form("auto"),
+    mode: str = Form("exact_layout"),
     merge_multipage: bool = Form(True),
     dedupe_headers: bool = Form(True),
     smart_numbers: bool = Form(True),
@@ -431,6 +431,19 @@ def convert_batch(req: ConvertRequest) -> dict[str, Any]:
                     "truncated": len(rows) > 80,
                 }
             )
+        layout_preview = None
+        if res.get("layout"):
+            ly = res["layout"]
+            max_prev_rows = 100
+            layout_preview = {
+                "num_rows": min(ly["num_rows"], max_prev_rows),
+                "total_rows": ly["num_rows"],
+                "num_cols": ly["num_cols"],
+                "truncated": ly["num_rows"] > max_prev_rows,
+                "cells": [c for c in ly["cells"] if c["row_start"] <= max_prev_rows],
+                "images": [img for img in ly.get("images", []) if img["row_start"] <= max_prev_rows],
+            }
+
         preview_items.append(
             {
                 "file_id": res["file_id"],
@@ -443,6 +456,7 @@ def convert_batch(req: ConvertRequest) -> dict[str, Any]:
                 "total_tables": res["total_tables"],
                 "total_rows": res["total_rows"],
                 "tables": preview_tables,
+                "layout": layout_preview,
             }
         )
 

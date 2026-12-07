@@ -1,31 +1,37 @@
-"""Styled Excel (.xlsx) workbook writer supporting separate, multi-sheet, and single-sheet batch modes."""
+"""Excel (.xlsx) workbook writer supporting 1:1 Exact PDF Layout (merges, borders, styles, QR/images)
+as well as clean tabular batch modes (separate, multi_sheet, single_sheet).
+"""
 
 from __future__ import annotations
 
+import base64
+import io
 import os
 import re
 import zipfile
 from typing import Any
 
 from openpyxl import Workbook
+from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 _INVALID_SHEET_CHARS = re.compile(r"[\[\]:*?/\\]")
 _INVALID_FILE_CHARS = re.compile(r'[<>:"/\\|?*]')
 
-# Clean professional styling
+# Styling for tabular data-only modes
 _HEADER_FILL = PatternFill(start_color="1E3A5F", end_color="1E3A5F", fill_type="solid")
-_HEADER_FONT = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-
-_SECTION_FILL = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
-_SECTION_FONT = Font(name="Calibri", size=10, bold=True, color="1E293B")
+_HEADER_FONT = Font(name="Arial", size=10.5, bold=True, color="FFFFFF")
 
 _ZEBRA_FILL = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
-_DATA_FONT = Font(name="Calibri", size=10.5, color="0F172A")
+_DATA_FONT = Font(name="Arial", size=10, color="0F172A")
 
-_THIN_SIDE = Side(border_style="thin", color="CBD5E1")
-_CELL_BORDER = Border(left=_THIN_SIDE, right=_THIN_SIDE, top=_THIN_SIDE, bottom=_THIN_SIDE)
+_THIN_GRAY = Side(border_style="thin", color="CBD5E1")
+_DATA_BORDER = Border(left=_THIN_GRAY, right=_THIN_GRAY, top=_THIN_GRAY, bottom=_THIN_GRAY)
+
+# Styling for 1:1 Exact Layout mode (crisp form borders like original PDF)
+_THIN_BLACK = Side(border_style="thin", color="000000")
+_EXACT_BORDER = Border(left=_THIN_BLACK, right=_THIN_BLACK, top=_THIN_BLACK, bottom=_THIN_BLACK)
 
 
 def _safe_sheet_name(base_name: str, existing: set[str]) -> str:
@@ -55,14 +61,10 @@ def _write_cell_value(cell: Any, value: Any, is_header: bool = False) -> None:
         cell.value = ""
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         cell.value = value
-        if isinstance(value, int):
-            cell.number_format = "#,##0"
-        else:
-            cell.number_format = "#,##0.##"
+        cell.number_format = "#,##0" if isinstance(value, int) else "#,##0.##"
     else:
         text = str(value)
         cell.value = text
-        # Force explicit string type for leading-zero codes / formula-like text safety
         if text.startswith(("=", "+", "-", "@")) and not is_header:
             cell.data_type = "s"
         elif len(text) > 1 and text.isdigit() and text.startswith("0"):
@@ -79,11 +81,11 @@ def _write_cell_value(cell: Any, value: Any, is_header: bool = False) -> None:
         else:
             cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
 
-    cell.border = _CELL_BORDER
+    cell.border = _DATA_BORDER
 
 
 def _autofit_sheet(ws: Any) -> None:
-    """Estimate column widths and set comfortable row heights."""
+    """Estimate column widths and set comfortable row heights for data-table sheets."""
     col_widths: dict[int, int] = {}
     for row in ws.iter_rows():
         max_lines = 1
@@ -106,8 +108,145 @@ def _autofit_sheet(ws: Any) -> None:
         ws.column_dimensions[letter].width = max(10, min(width + 4, 55))
 
 
+def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
+    """Render a 1:1 exact layout model (merges, borders, fonts, fills, widths, heights, images/QR) to Excel."""
+    num_cols = int(layout.get("num_cols", 1))
+    col_widths_pt = layout.get("col_widths_pt") or []
+    row_heights_pt = layout.get("row_heights_pt") or []
+    cells = layout.get("cells") or []
+    images = layout.get("images") or []
+
+    # 1. Set proportional column widths matching PDF point geometry
+    for col_idx in range(1, num_cols + 1):
+        pt = float(col_widths_pt[col_idx - 1]) if col_idx - 1 < len(col_widths_pt) else 60.0
+        # 1 Excel character width ≈ 5.1pt in Arial 10pt; add slight breathing room so Vietnamese/CJK never clips
+        excel_w = max(6.5, min(pt / 4.8 + 1.5, 58.0))
+        ws.column_dimensions[get_column_letter(col_idx)].width = round(excel_w, 1)
+
+    # 2. Set baseline row heights matching PDF point geometry
+    row_min_heights: dict[int, float] = {}
+    for r_idx, h_pt in enumerate(row_heights_pt, start=1):
+        row_min_heights[r_idx] = max(15.0, min(float(h_pt) * 1.12, 180.0))
+
+    # 3. Write cells, styles, borders, and merged spans
+    for c in cells:
+        r0 = int(c["row_start"])
+        r1 = int(c["row_end"])
+        c0 = int(c["col_start"])
+        c1 = int(c["col_end"])
+        val = c.get("value", c.get("text", ""))
+        font_size = float(c.get("font_size", 10.0))
+        is_bold = bool(c.get("bold", False))
+        text_color = c.get("text_color") or "000000"
+        fill_color = c.get("fill_color")
+        align = c.get("align") or "left"
+        bordered = bool(c.get("bordered", False))
+
+        top_cell = ws.cell(row=r0, column=c0)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            top_cell.value = val
+            top_cell.number_format = "#,##0" if isinstance(val, int) else "#,##0.##"
+        else:
+            s_val = str(val or "")
+            top_cell.value = s_val
+            if s_val.startswith(("=", "+", "-", "@")):
+                top_cell.data_type = "s"
+            elif len(s_val) > 1 and s_val.isdigit() and s_val.startswith("0"):
+                top_cell.number_format = "@"
+
+        cell_font = Font(name="Arial", size=font_size, bold=is_bold, color=text_color)
+        cell_fill = (
+            PatternFill(start_color=fill_color, end_color=fill_color, fill_type="solid")
+            if fill_color
+            else None
+        )
+        cell_align = Alignment(horizontal=align, vertical="center", wrap_text=True)
+
+        # Apply borders & fills to EVERY cell in the region (required by Excel for merged cells!)
+        for rr in range(r0, r1 + 1):
+            for cc in range(c0, c1 + 1):
+                target = ws.cell(row=rr, column=cc)
+                target.font = cell_font
+                target.alignment = cell_align
+                if cell_fill is not None:
+                    target.fill = cell_fill
+                if bordered:
+                    target.border = _EXACT_BORDER
+
+        if r1 > r0 or c1 > c0:
+            try:
+                ws.merge_cells(start_row=r0, start_column=c0, end_row=r1, end_column=c1)
+            except Exception:
+                pass
+
+        # Ensure row height is sufficient for multi-line text inside single-row cells
+        if r0 == r1 and isinstance(val, str) and val:
+            span_width_chars = sum(
+                ws.column_dimensions[get_column_letter(cc)].width or 10.0
+                for cc in range(c0, c1 + 1)
+            )
+            est_lines = 0
+            for ln in val.split("\n"):
+                # CJK characters are roughly 1.6x wider than Latin chars
+                eff_len = sum(1.6 if ord(ch) > 0x2E80 else 1.0 for ch in ln)
+                est_lines += max(1, int((eff_len / max(4.0, span_width_chars - 1.5)) + 0.92))
+            needed_h = max(16.0, est_lines * (font_size * 1.42) + 6.0)
+            row_min_heights[r0] = max(row_min_heights.get(r0, 16.0), min(needed_h, 180.0))
+
+    # 4. Embed images / QR codes at exact cell anchors
+    for img_item in images:
+        png_b64 = img_item.get("png_b64")
+        if not png_b64:
+            continue
+        try:
+            png_bytes = base64.b64decode(png_b64)
+            xl_img = XLImage(io.BytesIO(png_bytes))
+            # Scale image to match PDF physical dimensions (1pt ≈ 1.333px at 96dpi; slight inset for cell border)
+            w_px = max(18, int(float(img_item.get("width_pt", 36.0)) * 1.25))
+            h_px = max(18, int(float(img_item.get("height_pt", 36.0)) * 1.25))
+            xl_img.width = w_px
+            xl_img.height = h_px
+
+            r0 = int(img_item["row_start"])
+            r1 = int(img_item.get("row_end", r0))
+            c0 = int(img_item["col_start"])
+
+            # Make sure row(s) are tall enough to fit the QR/image cleanly
+            if r0 == r1:
+                row_min_heights[r0] = max(row_min_heights.get(r0, 18.0), h_px * 0.78 + 4.0)
+
+            anchor = f"{get_column_letter(c0)}{r0}"
+            ws.add_image(xl_img, anchor)
+        except Exception:
+            continue
+
+    # 5. Apply computed row heights
+    for r_idx, h_val in row_min_heights.items():
+        ws.row_dimensions[r_idx].height = round(h_val, 1)
+
+    # 6. Configure Print Setup so Excel prints 1:1 fit-to-page width like the original PDF
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.page_margins.left = 0.25
+    ws.page_margins.right = 0.25
+    ws.page_margins.top = 0.3
+    ws.page_margins.bottom = 0.3
+    ws.views.sheetView[0].showGridLines = True
+
+
+def _looks_like_data_continuation(row: list[Any]) -> bool:
+    """Detect if row 0 of a table is actually a numbered data row (e.g., '7 | 自制 | ...') rather than a header."""
+    if not row:
+        return False
+    first = str(row[0] or "").strip()
+    if first.isdigit() and int(first) > 1:
+        return True
+    return False
+
+
 def _write_tables_to_sheet(ws: Any, tables: list[dict[str, Any]]) -> None:
-    """Write one or more extracted tables onto an openpyxl worksheet."""
+    """Write one or more extracted data tables cleanly onto an openpyxl worksheet (no fake divider labels)."""
     if not tables:
         ws["A1"] = "Không tìm thấy bảng hoặc dữ liệu văn bản trong file PDF này."
         ws["A1"].font = _DATA_FONT
@@ -123,20 +262,10 @@ def _write_tables_to_sheet(ws: Any, tables: list[dict[str, Any]]) -> None:
             continue
 
         num_cols = max(len(r) for r in rows)
-
-        if multiple_tables:
-            # Styled section divider header
-            title_cell = ws.cell(row=current_row, column=1, value=tbl.get("title", f"Bảng {tbl_idx + 1}"))
-            title_cell.font = _SECTION_FONT
-            title_cell.fill = _SECTION_FILL
-            title_cell.alignment = Alignment(horizontal="left", vertical="center")
-            for c in range(2, num_cols + 1):
-                ws.cell(row=current_row, column=c).fill = _SECTION_FILL
-            ws.row_dimensions[current_row].height = 22
-            current_row += 1
+        first_is_continuation = _looks_like_data_continuation(rows[0])
 
         for r_idx, row_data in enumerate(rows):
-            is_header = r_idx == 0
+            is_header = r_idx == 0 and not first_is_continuation
             for c_idx in range(num_cols):
                 val = row_data[c_idx] if c_idx < len(row_data) else ""
                 cell = ws.cell(row=current_row, column=c_idx + 1)
@@ -148,7 +277,7 @@ def _write_tables_to_sheet(ws: Any, tables: list[dict[str, Any]]) -> None:
                 ws.row_dimensions[current_row].height = 26
             current_row += 1
 
-        # Blank spacer row between tables
+        # Clean single blank spacer row between distinct tables (no fake "Trang X - Bảng Y" text!)
         if multiple_tables and tbl_idx < len(tables) - 1:
             current_row += 1
 
@@ -156,6 +285,15 @@ def _write_tables_to_sheet(ws: Any, tables: list[dict[str, Any]]) -> None:
         ws.freeze_panes = "A2"
 
     _autofit_sheet(ws)
+
+
+def _write_result_to_sheet(ws: Any, res: dict[str, Any]) -> None:
+    """Write either an exact 1:1 layout or clean data tables depending on extraction result."""
+    layout = res.get("layout")
+    if layout and layout.get("cells"):
+        _write_exact_layout_to_sheet(ws, layout)
+    else:
+        _write_tables_to_sheet(ws, res.get("tables", []))
 
 
 def _normalize_header_sig(row: list[Any]) -> tuple[str, ...]:
@@ -185,7 +323,7 @@ def write_batch_to_excel(
         for res in results:
             sheet_title = _safe_sheet_name(res["filename"], used_names)
             ws = wb.create_sheet(title=sheet_title)
-            _write_tables_to_sheet(ws, res.get("tables", []))
+            _write_result_to_sheet(ws, res)
 
         if not wb.sheetnames:
             wb.create_sheet(title="Empty")
@@ -215,7 +353,6 @@ def write_batch_to_excel(
 
         master_rows: list[list[Any]] = []
         master_header_sig: tuple[str, ...] | None = None
-        max_data_cols = 0
 
         for res in results:
             fname = res["filename"]
@@ -229,7 +366,6 @@ def write_batch_to_excel(
                     else f"{tbl['page_start']}-{tbl['page_end']}"
                 )
                 for r_idx, row in enumerate(rows):
-                    max_data_cols = max(max_data_cols, len(row))
                     if r_idx == 0:
                         sig = _normalize_header_sig(row)
                         if master_header_sig is None:
@@ -237,7 +373,6 @@ def write_batch_to_excel(
                             master_rows.append(["File nguồn", "Trang", *row])
                             continue
                         elif sig == master_header_sig:
-                            # Skip repeated identical header across files
                             continue
                     master_rows.append([fname, page_label, *row])
 
@@ -283,7 +418,7 @@ def write_batch_to_excel(
         wb = Workbook()
         ws = wb.active
         ws.title = _safe_sheet_name(res["filename"], set())
-        _write_tables_to_sheet(ws, res.get("tables", []))
+        _write_result_to_sheet(ws, res)
 
         base_out = _safe_filename(res["filename"], ".xlsx")
         stem, ext = os.path.splitext(base_out)
