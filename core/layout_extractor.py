@@ -436,43 +436,107 @@ def _extract_page_images(
             except Exception:
                 continue
 
-    # 2. Vector QR codes / barcodes drawn as many tiny dark rectangles inside a cell
-    if small_dark_rects and table_cells:
-        for cell_bbox in table_cells:
-            cx0, cy0, cx1, cy1 = cell_bbox
-            if _already_covered(cell_bbox):
-                continue
-            inside = [
-                r
-                for r in small_dark_rects
-                if r["x0"] >= cx0 - 1 and r["x1"] <= cx1 + 1 and r["top"] >= cy0 - 1 and r["bottom"] <= cy1 + 1
-            ]
-            if len(inside) >= 20:
-                bx0 = min(r["x0"] for r in inside)
-                by0 = min(r["top"] for r in inside)
-                bx1 = max(r["x1"] for r in inside)
-                by1 = max(r["bottom"] for r in inside)
-                if (bx1 - bx0) >= 14 and (by1 - by0) >= 14:
-                    pad = 1.5
-                    clip = pymupdf.Rect(
-                        max(cx0 + 0.5, bx0 - pad),
-                        max(cy0 + 0.5, by0 - pad),
-                        min(cx1 - 0.5, bx1 + pad),
-                        min(cy1 - 0.5, by1 + pad),
-                    )
-                    try:
-                        pix = fitz_page.get_pixmap(clip=clip, dpi=160)
-                        images.append(
-                            {
-                                "bbox": (float(clip.x0), float(clip.y0), float(clip.x1), float(clip.y1)),
-                                "png_b64": base64.b64encode(pix.tobytes("png")).decode("ascii"),
-                            }
-                        )
-                        seen_rects.append(cell_bbox)
-                    except Exception:
-                        continue
+    # 2. Vector QR codes / barcodes (drawn as many small dark squares or thin bars) anywhere on the page
+    for cluster_bbox in small_dark_rects:
+        bx0, by0, bx1, by1 = cluster_bbox
+        if _already_covered(cluster_bbox):
+            continue
+        pad = 2.0
+        clip = pymupdf.Rect(bx0 - pad, by0 - pad, bx1 + pad, by1 + pad) & fitz_page.rect
+        try:
+            pix = fitz_page.get_pixmap(clip=clip, dpi=200)
+            images.append(
+                {
+                    "bbox": (float(clip.x0), float(clip.y0), float(clip.x1), float(clip.y1)),
+                    "png_b64": base64.b64encode(pix.tobytes("png")).decode("ascii"),
+                }
+            )
+            seen_rects.append((float(clip.x0), float(clip.y0), float(clip.x1), float(clip.y1)))
+        except Exception:
+            continue
 
     return images
+
+
+def _detect_vector_codes(fitz_page: pymupdf.Page) -> list[tuple[float, float, float, float]]:
+    """Find vector-drawn QR codes / barcodes anywhere on the page by clustering small dark shapes."""
+    marks: list[list[float]] = []
+    try:
+        drawings = fitz_page.get_drawings()
+    except Exception:
+        return []
+
+    for d in drawings:
+        fill = d.get("fill")
+        if not fill:
+            continue
+        lum = sum(float(v) for v in fill[:3]) / max(1, len(fill[:3]))
+        if lum > 0.35:
+            continue
+        # A single drawing may contain many sub-rectangles (one path with 30 bars / 400 QR modules)
+        sub_rects: list[Any] = []
+        for it in d.get("items", []):
+            if it and it[0] == "re":
+                sub_rects.append(it[1])
+            elif it and it[0] == "qu":
+                sub_rects.append(it[1].rect)
+        if not sub_rects and d.get("rect") is not None:
+            sub_rects.append(d["rect"])
+
+        for r in sub_rects:
+            w, h = float(r.width), float(r.height)
+            # QR modules: small, non-hairline squares (exclude thin table-border fragments)
+            is_module = w <= 8.0 and h <= 8.0 and min(w, h) >= 0.8 and max(w, h) <= min(w, h) * 3.0
+            # 1D barcode bars: thin VERTICAL bars only (horizontal table borders never qualify)
+            is_bar = w <= 4.0 and h >= 3.0 * w and h <= 80.0 and h >= 6.0
+            if is_module or is_bar:
+                marks.append([float(r.x0), float(r.y0), float(r.x1), float(r.y1)])
+
+    if len(marks) < 12:
+        return []
+
+    # Greedy spatial clustering (gap tolerance 2.5pt)
+    tol = 2.5
+    clusters: list[dict[str, Any]] = []
+    for m in sorted(marks, key=lambda v: (v[1], v[0])):
+        placed = None
+        for cl in clusters:
+            b = cl["bbox"]
+            if m[0] <= b[2] + tol and m[2] >= b[0] - tol and m[1] <= b[3] + tol and m[3] >= b[1] - tol:
+                placed = cl
+                break
+        if placed is None:
+            clusters.append({"bbox": list(m), "count": 1})
+        else:
+            b = placed["bbox"]
+            b[0], b[1] = min(b[0], m[0]), min(b[1], m[1])
+            b[2], b[3] = max(b[2], m[2]), max(b[3], m[3])
+            placed["count"] += 1
+
+    # Merge clusters that ended up overlapping after growth
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(clusters)):
+            for j in range(i + 1, len(clusters)):
+                a, b = clusters[i]["bbox"], clusters[j]["bbox"]
+                if a[0] <= b[2] + tol and a[2] >= b[0] - tol and a[1] <= b[3] + tol and a[3] >= b[1] - tol:
+                    a[0], a[1] = min(a[0], b[0]), min(a[1], b[1])
+                    a[2], a[3] = max(a[2], b[2]), max(a[3], b[3])
+                    clusters[i]["count"] += clusters[j]["count"]
+                    clusters.pop(j)
+                    merged = True
+                    break
+            if merged:
+                break
+
+    out: list[tuple[float, float, float, float]] = []
+    for cl in clusters:
+        x0, y0, x1, y1 = cl["bbox"]
+        w, h = x1 - x0, y1 - y0
+        if cl["count"] >= 12 and 14.0 <= w <= 320.0 and 8.0 <= h <= 220.0:
+            out.append((x0, y0, x1, y1))
+    return out
 
 
 def _extract_free_text_cells(
@@ -679,7 +743,7 @@ def extract_pdf_exact_layout(
                     cells_out.append(fc)
 
                 # Extract images & vector QR codes
-                images = _extract_page_images(fitz_page, all_table_cells, small_dark_rects)
+                images = _extract_page_images(fitz_page, all_table_cells, _detect_vector_codes(fitz_page))
 
                 # Build page Y-grid from all cell top/bottom boundaries
                 y_coords: list[float] = []

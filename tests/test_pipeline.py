@@ -313,6 +313,49 @@ def test_exact_layout_1to1_production_card(tmp_dir: Path) -> None:
     print("[PASS] test_exact_layout_1to1_production_card")
 
 
+def test_card_id_vector_barcode(tmp_dir: Path) -> None:
+    """Card ID value drawn as a vector barcode (no text layer) must be captured as an image."""
+    pdf_path = tmp_dir / "card_id_barcode.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    font_kwargs = {"fontname": "vi_arial", "fontfile": ARIAL_FONT} if os.path.exists(ARIAL_FONT) else {"fontname": "helv"}
+    page.insert_text((40, 60), "Card ID:", fontsize=10, **font_kwargs)
+    page.insert_text((300, 60), "滿箱數:" if os.path.exists(ARIAL_FONT) else "Full box:", fontsize=10, **font_kwargs)
+    # Vector 1D barcode: 30 thin vertical bars right of "Card ID:"
+    sh = page.new_shape()
+    x = 100.0
+    for k in range(30):
+        bw = 1.0 if k % 3 else 2.0
+        sh.draw_rect(pymupdf.Rect(x, 45, x + bw, 75))
+        x += bw + 1.2
+    sh.finish(color=None, fill=(0, 0, 0), width=0)
+    sh.commit()
+    # A small bordered table below so the layout has a grid
+    sh2 = page.new_shape()
+    sh2.draw_rect(pymupdf.Rect(40, 100, 400, 130))
+    sh2.draw_line((200, 100), (200, 130))
+    sh2.finish(color=(0, 0, 0), width=0.8)
+    sh2.commit()
+    page.insert_text((45, 120), "A", fontsize=10, **font_kwargs)
+    page.insert_text((205, 120), "B", fontsize=10, **font_kwargs)
+    doc.save(str(pdf_path))
+    doc.close()
+
+    res = extract_pdf(str(pdf_path), ExtractionOptions(mode="exact_layout"))
+    imgs = res["layout"]["images"]
+    assert len(imgs) == 1, f"Expected 1 barcode image for Card ID, got {len(imgs)}"
+    texts = [c["text"] for c in res["layout"]["cells"]]
+    assert any("Card ID" in t for t in texts)
+    # The barcode must sit on the same Excel row as the 'Card ID:' label
+    card_row = next(c["row_start"] for c in res["layout"]["cells"] if "Card ID" in c["text"])
+    assert imgs[0]["row_start"] <= card_row <= imgs[0]["row_end"], (imgs[0], card_row)
+
+    bundle = write_batch_to_excel([res], str(tmp_dir / "out_card"), output_mode="separate", bundle_name="CardID")
+    ws = load_workbook(bundle["primary_download"]).active
+    assert len(ws._images) == 1
+    print("[PASS] test_card_id_vector_barcode")
+
+
 def test_smart_number_parsing() -> None:
     assert parse_smart_number("1.250.000") == 1250000
     assert parse_smart_number("1,250,000") == 1250000
@@ -568,6 +611,7 @@ def main() -> None:
         test_clipboard_path_helpers(tmp_dir, sample_pdfs)
         test_extraction_and_excel_modes(tmp_dir, sample_pdfs)
         test_exact_layout_1to1_production_card(tmp_dir)
+        test_card_id_vector_barcode(tmp_dir)
         test_fastapi_endpoints(tmp_dir, sample_pdfs)
         test_stateless_vercel_endpoints(sample_pdfs)
     print("\nALL TESTS PASSED SUCCESSFULLY!")
