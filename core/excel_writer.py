@@ -126,10 +126,12 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
         excel_w = max(2.6, min(pt / 5.2 + 0.35, 58.0))
         ws.column_dimensions[get_column_letter(col_idx)].width = round(excel_w, 1)
 
-    # 2. Set baseline row heights matching PDF point geometry (compact for unbordered header rows)
+    # 2. Set baseline row heights (cap excessive blank vertical padding in PDF table rows so 2-sided A5 fits cleanly)
     row_min_heights: dict[int, float] = {}
+    is_long_multipage = len(row_heights_pt) > 45
     for r_idx, h_pt in enumerate(row_heights_pt, start=1):
-        row_min_heights[r_idx] = max(13.5, min(float(h_pt) * 1.02, 180.0))
+        base_h = min(float(h_pt) * 1.02, 24.0) if is_long_multipage else min(float(h_pt) * 1.02, 180.0)
+        row_min_heights[r_idx] = max(13.5, base_h)
 
     # 3. Write cells, styles, borders, and merged spans
     for c in cells:
@@ -260,7 +262,8 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.paperSize = ws.PAPERSIZE_A5
     ws.page_setup.fitToWidth = 1
-    ws.page_setup.fitToHeight = 2 if (layout.get("page_break_rows") or len(row_heights_pt) > 30) else 1
+    # Must keep fitToHeight = 0 when manual row_breaks are set, otherwise Excel ignores manual breaks and slices mid-row!
+    ws.page_setup.fitToHeight = 0 if (layout.get("page_break_rows")) else 1
     ws.page_margins.left = 0.12
     ws.page_margins.right = 0.12
     ws.page_margins.top = 0.18
