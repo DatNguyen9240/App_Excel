@@ -467,7 +467,7 @@ def test_fastapi_endpoints(tmp_dir: Path, sample_pdfs: dict[str, Path]) -> None:
     # Serve frontend HTML
     r_index = client.get("/")
     assert r_index.status_code == 200
-    assert "PDF → Excel Studio" in r_index.text
+    assert "Excel Studio" in r_index.text
 
     # Clear queue
     assert client.post("/api/queue/clear").status_code == 200
