@@ -460,6 +460,31 @@ def _cell_has_visible_border(
     return sides >= 2
 
 
+def _sharpen_if_qr_or_barcode(pil_img: Any) -> Any:
+    """Turn blurry low-DPI monochrome QR codes / barcodes into crisp pure black-and-white graphics."""
+    from PIL import Image
+
+    rgb = pil_img.convert("RGB")
+    w, h = rgb.size
+    if w < 12 or h < 12 or w > 600 or h > 600:
+        return pil_img.convert("RGBA")
+
+    # Check if image is near-monochrome (preserve colored logos/stamps untouched)
+    sample = rgb.resize((32, 32), Image.Resampling.BILINEAR)
+    px = list(sample.getdata())
+    chroma = sum(max(p) - min(p) for p in px) / len(px)
+    if chroma > 18.0:
+        return pil_img.convert("RGBA")
+
+    # Upscale blurry anti-aliased QR/barcode to >= 240px and apply crisp binary threshold
+    gray = rgb.convert("L")
+    scale = max(2, min(4, 240 // max(1, min(w, h))))
+    if scale > 1:
+        gray = gray.resize((w * scale, h * scale), Image.Resampling.BICUBIC)
+    crisp = gray.point(lambda v: 0 if v < 145 else 255, mode="L")
+    return crisp.convert("RGBA")
+
+
 def _extract_page_images(
     fitz_page: pymupdf.Page,
     table_cells: list[tuple[float, float, float, float]],
@@ -499,7 +524,7 @@ def _extract_page_images(
                 if extracted and extracted.get("image"):
                     from PIL import Image
 
-                    pil_img = Image.open(io.BytesIO(extracted["image"])).convert("RGBA")
+                    pil_img = _sharpen_if_qr_or_barcode(Image.open(io.BytesIO(extracted["image"])))
                     buf = io.BytesIO()
                     pil_img.save(buf, format="PNG")
                     png_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
