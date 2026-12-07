@@ -395,6 +395,71 @@ def _extract_cell_text_and_style(
     }
 
 
+def _is_white_color(color: Any) -> bool:
+    if color is None:
+        return True
+    if isinstance(color, (tuple, list)):
+        if len(color) == 1:
+            return float(color[0]) >= 0.94
+        if len(color) == 3:
+            return all(float(c) >= 0.94 for c in color)
+        if len(color) == 4:
+            return all(float(c) <= 0.06 for c in color)
+    return False
+
+
+def _collect_visible_edges(plumber_page: pdfplumber.page.Page) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+    """Collect visible non-white horizontal (y, x0, x1) and vertical (x, y0, y1) border segments."""
+    h_segs: list[tuple[float, float, float]] = []
+    v_segs: list[tuple[float, float, float]] = []
+
+    for ln in plumber_page.lines:
+        if not ln.get("stroke", True) or _is_white_color(ln.get("stroking_color")):
+            continue
+        x0, top, x1, bottom = float(ln["x0"]), float(ln["top"]), float(ln["x1"]), float(ln["bottom"])
+        if abs(bottom - top) <= 2.5 and (x1 - x0) >= 2.0:
+            h_segs.append(((top + bottom) / 2.0, x0, x1))
+        elif abs(x1 - x0) <= 2.5 and (bottom - top) >= 2.0:
+            v_segs.append(((x0 + x1) / 2.0, top, bottom))
+
+    for r in plumber_page.rects:
+        x0, top, x1, bottom = float(r["x0"]), float(r["top"]), float(r["x1"]), float(r["bottom"])
+        w, h = x1 - x0, bottom - top
+        if r.get("stroke", False) and not _is_white_color(r.get("stroking_color")):
+            if w >= 2.0 and h >= 2.0:
+                h_segs.append((top, x0, x1))
+                h_segs.append((bottom, x0, x1))
+                v_segs.append((x0, top, bottom))
+                v_segs.append((x1, top, bottom))
+        if r.get("fill", False) and not _is_white_color(r.get("non_stroking_color")):
+            if h <= 3.0 and w >= 2.0:
+                h_segs.append(((top + bottom) / 2.0, x0, x1))
+            elif w <= 3.0 and h >= 2.0:
+                v_segs.append(((x0 + x1) / 2.0, top, bottom))
+
+    return h_segs, v_segs
+
+
+def _cell_has_visible_border(
+    bbox: tuple[float, float, float, float],
+    h_segs: list[tuple[float, float, float]],
+    v_segs: list[tuple[float, float, float]],
+    tol: float = 2.5,
+) -> bool:
+    """Return True if at least 2 sides of the cell bbox have visible non-white border segments."""
+    x0, y0, x1, y1 = bbox
+    sides = 0
+    if any(abs(y - y0) <= tol and sx1 >= x0 + 2 and sx0 <= x1 - 2 for y, sx0, sx1 in h_segs):
+        sides += 1
+    if any(abs(y - y1) <= tol and sx1 >= x0 + 2 and sx0 <= x1 - 2 for y, sx0, sx1 in h_segs):
+        sides += 1
+    if any(abs(x - x0) <= tol and sy1 >= y0 + 2 and sy0 <= y1 - 2 for x, sy0, sy1 in v_segs):
+        sides += 1
+    if any(abs(x - x1) <= tol and sy1 >= y0 + 2 and sy0 <= y1 - 2 for x, sy0, sy1 in v_segs):
+        sides += 1
+    return sides >= 2
+
+
 def _extract_page_images(
     fitz_page: pymupdf.Page,
     table_cells: list[tuple[float, float, float, float]],
@@ -605,14 +670,15 @@ def _extract_free_text_cells(
             else:
                 merged_groups.append([sp])
 
-        # Detect centered full-width title line (single group near horizontal center)
+        # Detect centered full-width title line (single group near horizontal center with title-sized font)
         is_centered_title = False
         if len(merged_groups) == 1:
             g = merged_groups[0]
             gx0 = min(s["x0"] for s in g)
             gx1 = max(s["x1"] for s in g)
+            g_size = sum(s["size"] for s in g) / len(g)
             center_diff = abs(((gx0 + gx1) / 2.0) - (page_w / 2.0))
-            if center_diff <= page_w * 0.14 and gx0 > page_w * 0.12:
+            if g_size >= 11.5 and center_diff <= page_w * 0.09 and gx0 > page_w * 0.12:
                 is_centered_title = True
 
         for g in merged_groups:
@@ -620,7 +686,12 @@ def _extract_free_text_cells(
             gy0 = min(s["y0"] for s in g)
             gx1 = max(s["x1"] for s in g)
             gy1 = max(s["y1"] for s in g)
-            text = smart_unwrap_text(" ".join(s["text"] for s in g))
+            parts: list[str] = [g[0]["text"]]
+            for prev_s, cur_s in zip(g, g[1:]):
+                gap = cur_s["x0"] - prev_s["x1"]
+                min_space_gap = max(0.9, cur_s["size"] * 0.08)
+                parts.append((" " if gap >= min_space_gap else "") + cur_s["text"])
+            text = smart_unwrap_text("".join(parts))
             avg_size = round(sum(s["size"] for s in g) / len(g), 1)
             is_bold = any(s["bold"] for s in g)
             c_hex = next((s["color"] for s in g if s["color"] and s["color"] != "000000"), None)
@@ -662,6 +733,10 @@ def extract_pdf_exact_layout(
 
                 page_text_len = len(fitz_page.get_text("text").strip())
                 if page_text_len < 15:
+                    has_content = bool(fitz_page.get_images(full=False) or fitz_page.get_drawings())
+                    if not has_content:
+                        # Completely blank trailing page — skip quietly
+                        continue
                     warnings.append(
                         f"Trang {page_num} có thể là ảnh scan (không có lớp chữ). "
                         "Hãy chọn chế độ AI OCR nếu cần trích xuất chữ từ ảnh scan."
@@ -690,6 +765,9 @@ def extract_pdf_exact_layout(
                     elif w >= 12.0 and h >= 8.0:
                         fill_rects.append(entry)
 
+                # Collect visible non-white border segments to distinguish real bordered tables from invisible spacer grids
+                h_segs, v_segs = _collect_visible_edges(plumber_page)
+
                 # Find bordered tables with exact cell bboxes (preserving merged cells!)
                 table_settings = {
                     "vertical_strategy": "lines",
@@ -700,14 +778,15 @@ def extract_pdf_exact_layout(
                 }
                 found_tables = plumber_page.find_tables(table_settings=table_settings) or []
 
-                # Filter out degenerate micro-tables (e.g., QR code noise)
-                valid_tables = [
-                    t
-                    for t in found_tables
-                    if (t.bbox[2] - t.bbox[0]) >= 40.0
-                    and (t.bbox[3] - t.bbox[1]) >= 14.0
-                    and len(t.cells) >= 2
-                ]
+                # Keep ONLY tables whose cells actually have visible (non-white) borders
+                valid_tables = []
+                for t in found_tables:
+                    if (t.bbox[2] - t.bbox[0]) < 40.0 or (t.bbox[3] - t.bbox[1]) < 14.0 or len(t.cells) < 2:
+                        continue
+                    sample_cells = [c for c in t.cells if c is not None][:24]
+                    visible_count = sum(1 for c in sample_cells if _cell_has_visible_border(c, h_segs, v_segs))
+                    if visible_count >= max(1, len(sample_cells) // 3):
+                        valid_tables.append(t)
 
                 table_bboxes = [tuple(float(v) for v in t.bbox) for t in valid_tables]
                 all_table_cells: list[tuple[float, float, float, float]] = []
@@ -731,15 +810,17 @@ def extract_pdf_exact_layout(
                                 "fill_color": info["fill_color"],
                                 "align": info["align"],
                                 "full_width": False,
-                                "bordered": True,
+                                "bordered": _cell_has_visible_border(cb, h_segs, v_segs),
                             }
                         )
 
-                # Extract free-floating text outside bordered tables (titles, unbordered headers, footers)
+                # Extract free-floating text outside visible bordered tables (titles, unbordered headers, footers)
                 free_cells = _extract_free_text_cells(fitz_page, table_bboxes, page_w)
                 for fc in free_cells:
                     if not fc["full_width"]:
-                        all_x_coords.extend([fc["bbox"][0], fc["bbox"][2]])
+                        fx0 = fc["bbox"][0]
+                        if not any(abs(fx0 - tx) <= 10.0 for tx in all_x_coords):
+                            all_x_coords.append(fx0)
                     cells_out.append(fc)
 
                 # Extract images & vector QR codes
