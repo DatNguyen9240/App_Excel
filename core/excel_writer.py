@@ -307,8 +307,8 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.paperSize = ws.PAPERSIZE_A5
     ws.page_setup.fitToWidth = 1
-    # Must keep fitToHeight = 0 when manual row_breaks are set, otherwise Excel ignores manual breaks and slices mid-row!
-    ws.page_setup.fitToHeight = 0 if (layout.get("page_break_rows")) else 1
+    # Must keep fitToHeight = 0 when manual row_breaks are set, otherwise Excel ignores manual breaks and squishes onto 1 page!
+    ws.page_setup.fitToHeight = 0 if len(ws.row_breaks.brk) > 0 else 1
     ws.page_margins.left = 0.12
     ws.page_margins.right = 0.12
     ws.page_margins.top = 0.18
