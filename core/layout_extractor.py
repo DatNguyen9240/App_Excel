@@ -636,8 +636,8 @@ def _extract_free_text_cells(
             continue
         for ln in block.get("lines", []):
             for sp in ln.get("spans", []):
-                txt = sp.get("text", "").strip()
-                if not txt:
+                raw_txt = sp.get("text", "")
+                if not raw_txt.strip():
                     continue
                 bx0, by0, bx1, by1 = sp["bbox"]
                 if _inside_any_table(bx0, by0, bx1, by1):
@@ -650,7 +650,7 @@ def _extract_free_text_cells(
                         "y0": float(by0),
                         "x1": float(bx1),
                         "y1": float(by1),
-                        "text": txt,
+                        "text": raw_txt,
                         "size": float(sp.get("size", 10.0)),
                         "bold": bool((flags & 16) or "bold" in font_name or "heavy" in font_name),
                         "color": _rgb_int_to_hex(sp.get("color")),
@@ -701,8 +701,13 @@ def _extract_free_text_cells(
             for prev_s, cur_s in zip(g, g[1:]):
                 gap = cur_s["x0"] - prev_s["x1"]
                 min_space_gap = max(0.9, cur_s["size"] * 0.08)
-                parts.append((" " if gap >= min_space_gap else "") + cur_s["text"])
-            text = smart_unwrap_text("".join(parts))
+                needs_space = (
+                    gap >= min_space_gap
+                    and not prev_s["text"].endswith(" ")
+                    and not cur_s["text"].startswith(" ")
+                )
+                parts.append((" " if needs_space else "") + cur_s["text"])
+            text = smart_unwrap_text("".join(parts).strip())
             avg_size = round(sum(s["size"] for s in g) / len(g), 1)
             is_bold = any(s["bold"] for s in g)
             c_hex = next((s["color"] for s in g if s["color"] and s["color"] != "000000"), None)
@@ -880,6 +885,7 @@ def extract_pdf_exact_layout(
     excel_images: list[dict[str, Any]] = []
     row_heights_pt: list[float] = []
     preview_matrix: list[list[str]] = []
+    page_break_rows: list[int] = []
 
     current_row_offset = 0
     first_table_header_sig: tuple[str, ...] | None = None
@@ -963,26 +969,13 @@ def extract_pdf_exact_layout(
                 }
             )
 
-        # Compress completely blank gap rows (keep at most 1 blank spacer row between distinct sections)
+        # Compress completely blank gap rows (compact layout so headers don't bloat and fit 1 printed page)
         row_remap: dict[int, int] = {}
         new_r = 0
-        prev_was_blank = True
         for rr in range(page_num_rows):
             if rr in occupied_rows:
                 row_remap[rr] = new_r
                 new_r += 1
-                prev_was_blank = False
-            elif not prev_was_blank and page_row_heights[rr] >= 8.0:
-                # Keep a subtle single spacer row between distinct tables/sections on same page
-                row_remap[rr] = new_r
-                new_r += 1
-                prev_was_blank = True
-
-        # Drop trailing blank row on page
-        while new_r > 0 and not any(
-            row_remap.get(rr) == new_r - 1 and rr in occupied_rows for rr in range(page_num_rows)
-        ):
-            new_r -= 1
 
         if new_r == 0:
             continue
@@ -1041,6 +1034,19 @@ def extract_pdf_exact_layout(
                     "bordered": mc["bordered"],
                 }
             )
+
+        # Auto-expand unbordered cells rightward into empty adjacent columns so labels/dates stay on 1 line
+        for fc in final_page_cells:
+            if fc["bordered"] or fc["c1"] >= num_cols - 1:
+                continue
+            next_c = fc["c1"] + 1
+            while next_c < num_cols:
+                if any((rr, next_c) in cell_grid_taken for rr in range(fc["r0"], fc["r1"] + 1)):
+                    break
+                for rr in range(fc["r0"], fc["r1"] + 1):
+                    cell_grid_taken.add((rr, next_c))
+                fc["c1"] = next_c
+                next_c += 1
 
         # Optional: skip repeated header row on page 2+ if identical to page 1's main bordered table header
         skip_first_row = False
@@ -1101,6 +1107,8 @@ def extract_pdf_exact_layout(
         row_heights_pt.extend(remapped_heights[1:] if skip_first_row else remapped_heights)
         preview_matrix.extend(page_preview[1:] if skip_first_row else page_preview)
         current_row_offset += kept_rows
+        if p_idx < len(page_layouts) - 1 and current_row_offset > 0:
+            page_break_rows.append(current_row_offset)
 
     return {
         "num_rows": current_row_offset,
@@ -1110,5 +1118,6 @@ def extract_pdf_exact_layout(
         "cells": excel_cells,
         "images": excel_images,
         "preview_rows": preview_matrix,
+        "page_break_rows": page_break_rows,
         "warnings": warnings,
     }

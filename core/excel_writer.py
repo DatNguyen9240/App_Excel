@@ -18,6 +18,7 @@ from openpyxl.drawing.xdr import XDRPositiveSize2D
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.units import pixels_to_EMU
+from openpyxl.worksheet.pagebreak import Break
 
 _INVALID_SHEET_CHARS = re.compile(r"[\[\]:*?/\\]")
 _INVALID_FILE_CHARS = re.compile(r'[<>:"/\\|?*]')
@@ -125,10 +126,10 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
         excel_w = max(2.6, min(pt / 5.2 + 0.35, 58.0))
         ws.column_dimensions[get_column_letter(col_idx)].width = round(excel_w, 1)
 
-    # 2. Set baseline row heights matching PDF point geometry
+    # 2. Set baseline row heights matching PDF point geometry (compact for unbordered header rows)
     row_min_heights: dict[int, float] = {}
     for r_idx, h_pt in enumerate(row_heights_pt, start=1):
-        row_min_heights[r_idx] = max(15.0, min(float(h_pt) * 1.12, 180.0))
+        row_min_heights[r_idx] = max(13.5, min(float(h_pt) * 1.02, 180.0))
 
     # 3. Write cells, styles, borders, and merged spans
     for c in cells:
@@ -249,7 +250,11 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
     for r_idx, h_val in row_min_heights.items():
         ws.row_dimensions[r_idx].height = round(h_val, 1)
 
-    # 6. Configure Print Setup (tight margins + centered + fit-to-1-page-wide for crisp A5/A4 printing)
+    # 6. Configure Print Setup (tight margins + centered + fit-to-1-page-wide + match PDF page breaks)
+    for br_row in layout.get("page_break_rows") or []:
+        if 1 <= int(br_row) < len(row_heights_pt):
+            ws.row_breaks.append(Break(id=int(br_row)))
+
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
