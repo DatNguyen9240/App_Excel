@@ -1,0 +1,11 @@
+output/
+temp_uploads/
+tests/
+__pycache__/
+*.pyc
+.env
+.env.*
+start.bat
+.git/
+.venv/
+venv/

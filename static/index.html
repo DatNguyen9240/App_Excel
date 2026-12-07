@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF to Excel Studio — Chuyển đổi hàng loạt & Ctrl+V nhiều file</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="8" y1="13" x2="16" y2="13"/>
+            <line x1="8" y1="17" x2="16" y2="17"/>
+            <line x1="12" y1="10" x2="12" y2="20"/>
+          </svg>
+        </div>
+        <div>
+          <h1>PDF → Excel Studio</h1>
+          <p class="subtitle">Chuyển đổi hàng loạt PDF sang Excel chuẩn bảng — Hỗ trợ <kbd>Ctrl</kbd>+<kbd>V</kbd> dán nhiều file cùng lúc</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="pill pill-emerald" id="serverStatus">Sẵn sàng (Local)</span>
+        <button class="btn btn-ghost" id="btnOpenOutputTop" title="Mở thư mục output trên máy">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+          </svg>
+          Mở thư mục Output
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 2-column Grid -->
+    <main class="workspace">
+      <!-- Left: Drop/Paste Zone + File Queue -->
+      <section class="panel panel-files">
+        <div class="dropzone" id="dropzone" tabindex="0">
+          <div class="dropzone-icon">
+            <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+              <rect x="8" y="2" width="8" height="4" rx="1" ry="1"/>
+              <path d="M12 11v6"/>
+              <path d="m9 14 3-3 3 3"/>
+            </svg>
+          </div>
+          <h2 id="dropzoneTitle">Dán nhiều file PDF bằng <kbd>Ctrl</kbd>+<kbd>V</kbd></h2>
+          <p class="dropzone-hint" id="dropzoneHint">
+            Copy nhiều file PDF (hoặc cả thư mục) trong Windows Explorer rồi bấm <strong>Ctrl+V</strong> ở bất kỳ đâu trên trang này — hoặc kéo thả vào đây.
+          </p>
+          <div class="dropzone-buttons">
+            <button type="button" class="btn btn-primary" id="btnPasteClipboard">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+                <rect x="8" y="2" width="8" height="4" rx="1" ry="1"/>
+              </svg>
+              Dán từ Clipboard (Ctrl+V)
+            </button>
+            <button type="button" class="btn btn-outline" id="btnPickFiles">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+              Chọn file PDF
+            </button>
+          </div>
+          <input type="file" id="fileInput" accept=".pdf,application/pdf" multiple hidden />
+        </div>
+
+        <!-- Optional path paste box -->
+        <details class="path-expander" id="pathExpander">
+          <summary>Hoặc nhập / dán đường dẫn thư mục chứa nhiều PDF</summary>
+          <div class="path-input-row">
+            <input
+              type="text"
+              id="manualPathInput"
+              placeholder='VD: D:\HoaDon\Thang12 hoặc dán nhiều đường dẫn...'
+            />
+            <button type="button" class="btn btn-outline btn-sm" id="btnAddManualPath">Thêm</button>
+          </div>
+        </details>
+
+        <!-- File Queue Header -->
+        <div class="queue-header">
+          <div class="queue-title">
+            <h3>Danh sách file chờ chuyển</h3>
+            <span class="badge-count" id="queueCount">0 file</span>
+            <span class="queue-meta" id="queueMeta"></span>
+          </div>
+          <button type="button" class="btn btn-text-danger" id="btnClearQueue" disabled>Xóa tất cả</button>
+        </div>
+
+        <!-- File Queue List -->
+        <div class="queue-list" id="queueList">
+          <div class="empty-queue">
+            <p>Chưa có file PDF nào.</p>
+            <span>Hãy chọn nhiều file PDF trong Explorer → bấm <strong>Ctrl+C</strong> → quay lại đây bấm <strong>Ctrl+V</strong>.</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Conversion Settings -->
+      <aside class="panel panel-settings">
+        <h3>Tùy chọn chuyển đổi</h3>
+
+        <!-- Output Mode -->
+        <div class="form-group">
+          <label class="field-label">Kiểu xuất file Excel</label>
+          <div class="radio-cards" id="outputModeGroup">
+            <label class="radio-card selected">
+              <input type="radio" name="outputMode" value="separate" checked />
+              <div class="radio-card-body">
+                <strong>Tách riêng từng file</strong>
+                <span>Mỗi PDF → 1 file .xlsx (tải .zip khi nhiều file)</span>
+              </div>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="outputMode" value="multi_sheet" />
+              <div class="radio-card-body">
+                <strong>Gộp 1 file (nhiều Sheet)</strong>
+                <span>1 file .xlsx duy nhất, mỗi PDF là 1 Sheet riêng</span>
+              </div>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="outputMode" value="single_sheet" />
+              <div class="radio-card-body">
+                <strong>Gộp chung 1 Sheet</strong>
+                <span>Nối tất cả dữ liệu vào 1 bảng, kèm cột File nguồn</span>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <!-- Extraction Mode -->
+        <div class="form-group">
+          <label class="field-label" for="extractionMode">Thuật toán nhận diện bảng</label>
+          <select id="extractionMode" class="select-input">
+            <option value="auto" selected>Tự động thông minh (Khuyên dùng)</option>
+            <option value="lines">Bảng có đường kẻ (Hóa đơn, Biểu mẫu)</option>
+            <option value="text">Bảng không đường kẻ (Sao kê, Báo cáo)</option>
+            <option value="layout_text">Toàn bộ văn bản theo dòng & cột</option>
+            <option value="gemini_ocr">AI OCR — Gemini Vision (Cho PDF Scan/Ảnh)</option>
+          </select>
+        </div>
+
+        <!-- Checkboxes -->
+        <div class="form-group checkbox-stack">
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkMergeMultipage" checked />
+            <span>Tự gộp bảng nối tiếp qua nhiều trang</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkDedupeHeaders" checked />
+            <span>Bỏ dòng tiêu đề bị lặp ở các trang sau</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkSmartNumbers" checked />
+            <span>Tự định dạng số / tiền tệ (giữ nguyên số 0 đầu mã)</span>
+          </label>
+        </div>
+
+        <!-- Number Locale & Page Range -->
+        <div class="form-row-2">
+          <div class="form-group">
+            <label class="field-label" for="numberLocale">Kiểu dấu thập phân</label>
+            <select id="numberLocale" class="select-input">
+              <option value="auto" selected>Tự động</option>
+              <option value="vi">Việt Nam (1.250.000)</option>
+              <option value="en">Quốc tế (1,250,000)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="field-label" for="pageRange">Trang cần lấy</label>
+            <input type="text" id="pageRange" class="text-input" placeholder="Tất cả (VD: 1-3, 5)" />
+          </div>
+        </div>
+
+        <!-- Gemini OCR Key (auto-shown when needed) -->
+        <div class="form-group ocr-box hidden" id="ocrKeyBox">
+          <label class="field-label" for="geminiApiKey">
+            Gemini API Key <span class="hint-inline">(chỉ cần cho PDF Scan/Ảnh)</span>
+          </label>
+          <input
+            type="password"
+            id="geminiApiKey"
+            class="text-input"
+            placeholder="AIza... (hoặc đặt biến GEMINI_API_KEY)"
+            autocomplete="off"
+          />
+          <p class="ocr-note" id="ocrEnvHint"></p>
+        </div>
+
+        <!-- Convert CTA -->
+        <button type="button" class="btn btn-convert" id="btnConvert" disabled>
+          <span class="btn-label" id="convertLabel">Chuyển đổi sang Excel</span>
+          <span class="spinner hidden" id="convertSpinner"></span>
+        </button>
+      </aside>
+    </main>
+
+    <!-- Results & Live Preview Section -->
+    <section class="panel panel-results hidden" id="resultsPanel">
+      <div class="results-header">
+        <div>
+          <div class="results-title-row">
+            <span class="status-dot"></span>
+            <h3>Chuyển đổi hoàn tất!</h3>
+            <span class="pill pill-slate" id="resultStatsPill"></span>
+          </div>
+          <p class="results-path" id="resultOutputPath"></p>
+        </div>
+        <div class="results-actions">
+          <a class="btn btn-primary" id="btnDownloadPrimary" href="#" download>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span id="downloadPrimaryLabel">Tải xuống</span>
+          </a>
+          <button type="button" class="btn btn-outline" id="btnOpenJobFolder">
+            Mở thư mục kết quả
+          </button>
+        </div>
+      </div>
+
+      <!-- Individual file downloads (for separate mode with multiple files) -->
+      <div class="individual-downloads hidden" id="individualDownloads"></div>
+
+      <!-- Preview Tabs -->
+      <div class="preview-header">
+        <h4>Xem trước dữ liệu Excel</h4>
+        <div class="preview-tabs" id="previewTabs"></div>
+      </div>
+      <div class="preview-warnings hidden" id="previewWarnings"></div>
+      <div class="preview-body" id="previewBody"></div>
+    </section>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
