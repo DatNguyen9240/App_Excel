@@ -277,6 +277,21 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
                 best_break = r_idx
         if best_break:
             ws.row_breaks.append(Break(id=best_break))
+            # Stretch Page 1 step rows slightly to fill the bottom of A5 cleanly with minimal white space
+            total_w_chars = sum(
+                float(ws.column_dimensions[get_column_letter(c)].width or 8.0)
+                for c in range(1, num_cols + 1)
+            )
+            # A5 printable aspect ratio (height/width): 7.91" / 5.59" ≈ 1.415; 1 char ≈ 5.25pt
+            est_p1_capacity_pt = (total_w_chars * 5.25) * 1.415 * 0.97
+            p1_actual_pt = cum_heights[best_break - 1]
+            slack_pt = est_p1_capacity_pt - p1_actual_pt
+            if 8.0 < slack_pt < 90.0:
+                stretch_rows = [r for r in range(20, best_break + 1) if (ws.row_dimensions[r].height or 0) >= 20.0]
+                if stretch_rows:
+                    add_each = min(4.0, slack_pt / len(stretch_rows))
+                    for r in stretch_rows:
+                        ws.row_dimensions[r].height = round(float(ws.row_dimensions[r].height) + add_each, 1)
     else:
         for br_row in layout.get("page_break_rows") or []:
             if 1 <= int(br_row) < total_rows:
