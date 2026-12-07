@@ -122,9 +122,21 @@ def _should_join_without_space(left_line: str, right_line: str) -> bool:
         if not left_alpha or not right_alpha:
             return False
 
+        # Both fragments must be pure letters (e.g., reject "Ø8.5", "NG數")
+        if not (left_alpha.isalpha() and right_alpha.isalpha()):
+            return False
+
+        # Case must be compatible: "số lượng" + "NG" (lower + UPPER) are two separate words
+        case_ok = (
+            (left_alpha.isupper() and right_alpha.isupper())
+            or (left_alpha.islower() and right_alpha.islower())
+            or (left_alpha[0].isupper() and left_alpha[1:].islower() and right_alpha.islower())
+        )
+        if not case_ok:
+            return False
+
         # Case A: Either piece has NO vowel at all (e.g., "c"+"huyển", "đ"+"ổi", "trạ"+"m", "LÔ"+"NG", "M"+"ÀI", "SẠ"+"CH")
         if not _has_vowel(left_alpha) or not _has_vowel(right_alpha):
-            # Guard against intentional abbreviations like "CNC" + "1" (already filtered by is_latin_letter)
             return True
 
         # Case B: Both have vowels, check if combining them forms ONE valid Vietnamese syllable

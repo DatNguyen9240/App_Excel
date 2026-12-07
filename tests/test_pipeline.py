@@ -146,6 +146,13 @@ def test_smart_unwrap_production_card_samples() -> None:
         ("工程順序\nThứ tự kỹ\nthuật", "工程順序\nThứ tự kỹ thuật"),
         ("Lỗ lục giác\n六角孔", "Lỗ lục giác\n六角孔"),
         ("長槽孔\nLỗ\nrãnh\ndài", "長槽孔\nLỗ rãnh dài"),
+        ("備註/NG數\nGhi chú/\nsố lượng\nNG", "備註/NG數\nGhi chú/ số lượng NG"),
+        ("Ø8.5\n内孔\nLỗ\ntrong\nØ8.5", "Ø8.5\n内孔\nLỗ trong Ø8.5"),
+        ("Ø2\n内孔\nLỗ\ntrong\nØ2", "Ø2\n内孔\nLỗ trong Ø2"),
+        ("泡油\nNgâm\ndầu", "泡油\nNgâm dầu"),
+        ("槽寬\nChiều\nrộng\nrãnh", "槽寬\nChiều rộng rãnh"),
+        ("進站 Vào trạ\nm", "進站 Vào trạm"),
+        ("銑翅膀+槽孔+平面\nPhay cánh + rãnh\n+ mặt phẳng", "銑翅膀+槽孔+平面\nPhay cánh + rãnh + mặt phẳng"),
     ]
     for raw, expected in cases:
         got = smart_unwrap_text(raw)
