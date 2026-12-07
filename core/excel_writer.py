@@ -119,11 +119,10 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
     cells = layout.get("cells") or []
     images = layout.get("images") or []
 
-    # 1. Set proportional column widths matching PDF point geometry
+    # 1. Set exact proportional column widths (avoid bloating narrow sub-columns so A5/A4 prints stay large & crisp)
     for col_idx in range(1, num_cols + 1):
         pt = float(col_widths_pt[col_idx - 1]) if col_idx - 1 < len(col_widths_pt) else 60.0
-        # 1 Excel character width ≈ 5.1pt in Arial 10pt; add slight breathing room so Vietnamese/CJK never clips
-        excel_w = max(6.5, min(pt / 4.8 + 1.5, 58.0))
+        excel_w = max(2.6, min(pt / 5.2 + 0.35, 58.0))
         ws.column_dimensions[get_column_letter(col_idx)].width = round(excel_w, 1)
 
     # 2. Set baseline row heights matching PDF point geometry
@@ -250,14 +249,17 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
     for r_idx, h_val in row_min_heights.items():
         ws.row_dimensions[r_idx].height = round(h_val, 1)
 
-    # 6. Configure Print Setup so Excel prints 1:1 fit-to-page width like the original PDF
+    # 6. Configure Print Setup (tight margins + centered + fit-to-1-page-wide for crisp A5/A4 printing)
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
-    ws.page_margins.left = 0.25
-    ws.page_margins.right = 0.25
-    ws.page_margins.top = 0.3
-    ws.page_margins.bottom = 0.3
+    ws.page_margins.left = 0.12
+    ws.page_margins.right = 0.12
+    ws.page_margins.top = 0.18
+    ws.page_margins.bottom = 0.18
+    ws.page_margins.header = 0.08
+    ws.page_margins.footer = 0.08
+    ws.print_options.horizontalCentered = True
     ws.views.sheetView[0].showGridLines = True
 
 
