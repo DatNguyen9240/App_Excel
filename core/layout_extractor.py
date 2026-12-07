@@ -1107,7 +1107,8 @@ def extract_pdf_exact_layout(
         row_heights_pt.extend(remapped_heights[1:] if skip_first_row else remapped_heights)
         preview_matrix.extend(page_preview[1:] if skip_first_row else page_preview)
         current_row_offset += kept_rows
-        if p_idx < len(page_layouts) - 1 and current_row_offset > 0:
+        # Keep a single page break after PDF Page 1 so front page = Page 1, back page = all remaining steps (1 sheet duplex)
+        if p_idx == 0 and len(page_layouts) > 1 and current_row_offset > 0:
             page_break_rows.append(current_row_offset)
 
     return {

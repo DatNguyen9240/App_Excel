@@ -204,9 +204,11 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
         try:
             png_bytes = base64.b64decode(png_b64)
             xl_img = XLImage(io.BytesIO(png_bytes))
-            # Scale image slightly smaller than raw pt*1.33 so it sits cleanly inside cell borders
-            w_px = max(20, int(float(img_item.get("width_pt", 36.0)) * 1.15))
-            h_px = max(20, int(float(img_item.get("height_pt", 36.0)) * 1.15))
+            # Scale image compactly (cap at 56px) so multi-row tables fit cleanly on 1 sheet (2-sided A5/A4)
+            raw_w = int(float(img_item.get("width_pt", 36.0)) * 0.85)
+            raw_h = int(float(img_item.get("height_pt", 36.0)) * 0.85)
+            w_px = max(20, min(raw_w, 56))
+            h_px = max(20, min(raw_h, 56))
             xl_img.width = w_px
             xl_img.height = h_px
 
@@ -216,15 +218,15 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
             c1 = int(img_item.get("col_end", c0))
 
             # Ensure spanned row(s) are tall enough so the image NEVER overflows into the next row
-            needed_total_h_pt = h_px * 0.75 + 10.0  # 1px = 0.75pt + 10pt top/bottom padding
-            current_total_h_pt = sum(row_min_heights.get(rr, 16.0) for rr in range(r0, r1 + 1))
+            needed_total_h_pt = h_px * 0.75 + 6.0  # 1px = 0.75pt + 6pt padding
+            current_total_h_pt = sum(row_min_heights.get(rr, 14.0) for rr in range(r0, r1 + 1))
             if current_total_h_pt < needed_total_h_pt:
                 extra_per_row = (needed_total_h_pt - current_total_h_pt) / max(1, (r1 - r0 + 1))
                 for rr in range(r0, r1 + 1):
-                    row_min_heights[rr] = row_min_heights.get(rr, 16.0) + extra_per_row
+                    row_min_heights[rr] = row_min_heights.get(rr, 14.0) + extra_per_row
 
             # Ensure spanned column(s) are wide enough so the image NEVER touches the right border
-            needed_col_chars = w_px / 6.8 + 2.2
+            needed_col_chars = w_px / 6.8 + 1.8
             current_col_chars = sum(
                 float(ws.column_dimensions[get_column_letter(cc)].width or 10.0)
                 for cc in range(c0, c1 + 1)
@@ -256,8 +258,9 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
             ws.row_breaks.append(Break(id=int(br_row)))
 
     ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.paperSize = ws.PAPERSIZE_A5
     ws.page_setup.fitToWidth = 1
-    ws.page_setup.fitToHeight = 0
+    ws.page_setup.fitToHeight = 2 if (layout.get("page_break_rows") or len(row_heights_pt) > 30) else 1
     ws.page_margins.left = 0.12
     ws.page_margins.right = 0.12
     ws.page_margins.top = 0.18
