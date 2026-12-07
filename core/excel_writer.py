@@ -13,8 +13,11 @@ from typing import Any
 
 from openpyxl import Workbook
 from openpyxl.drawing.image import Image as XLImage
+from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, OneCellAnchor
+from openpyxl.drawing.xdr import XDRPositiveSize2D
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.utils.units import pixels_to_EMU
 
 _INVALID_SHEET_CHARS = re.compile(r"[\[\]:*?/\\]")
 _INVALID_FILE_CHARS = re.compile(r'[<>:"/\\|?*]')
@@ -193,7 +196,7 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
             needed_h = max(16.0, est_lines * (font_size * 1.42) + 6.0)
             row_min_heights[r0] = max(row_min_heights.get(r0, 16.0), min(needed_h, 180.0))
 
-    # 4. Embed images / QR codes at exact cell anchors
+    # 4. Embed images / QR codes neatly centered/inset inside their cell borders
     for img_item in images:
         png_b64 = img_item.get("png_b64")
         if not png_b64:
@@ -201,22 +204,45 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
         try:
             png_bytes = base64.b64decode(png_b64)
             xl_img = XLImage(io.BytesIO(png_bytes))
-            # Scale image to match PDF physical dimensions (1pt ≈ 1.333px at 96dpi; slight inset for cell border)
-            w_px = max(18, int(float(img_item.get("width_pt", 36.0)) * 1.25))
-            h_px = max(18, int(float(img_item.get("height_pt", 36.0)) * 1.25))
+            # Scale image slightly smaller than raw pt*1.33 so it sits cleanly inside cell borders
+            w_px = max(20, int(float(img_item.get("width_pt", 36.0)) * 1.15))
+            h_px = max(20, int(float(img_item.get("height_pt", 36.0)) * 1.15))
             xl_img.width = w_px
             xl_img.height = h_px
 
             r0 = int(img_item["row_start"])
             r1 = int(img_item.get("row_end", r0))
             c0 = int(img_item["col_start"])
+            c1 = int(img_item.get("col_end", c0))
 
-            # Make sure row(s) are tall enough to fit the QR/image cleanly
-            if r0 == r1:
-                row_min_heights[r0] = max(row_min_heights.get(r0, 18.0), h_px * 0.78 + 4.0)
+            # Ensure spanned row(s) are tall enough so the image NEVER overflows into the next row
+            needed_total_h_pt = h_px * 0.75 + 10.0  # 1px = 0.75pt + 10pt top/bottom padding
+            current_total_h_pt = sum(row_min_heights.get(rr, 16.0) for rr in range(r0, r1 + 1))
+            if current_total_h_pt < needed_total_h_pt:
+                extra_per_row = (needed_total_h_pt - current_total_h_pt) / max(1, (r1 - r0 + 1))
+                for rr in range(r0, r1 + 1):
+                    row_min_heights[rr] = row_min_heights.get(rr, 16.0) + extra_per_row
 
-            anchor = f"{get_column_letter(c0)}{r0}"
-            ws.add_image(xl_img, anchor)
+            # Ensure spanned column(s) are wide enough so the image NEVER touches the right border
+            needed_col_chars = w_px / 6.8 + 2.2
+            current_col_chars = sum(
+                float(ws.column_dimensions[get_column_letter(cc)].width or 10.0)
+                for cc in range(c0, c1 + 1)
+            )
+            if current_col_chars < needed_col_chars:
+                extra_w = (needed_col_chars - current_col_chars) / max(1, (c1 - c0 + 1))
+                for cc in range(c0, c1 + 1):
+                    letter = get_column_letter(cc)
+                    ws.column_dimensions[letter].width = round(
+                        float(ws.column_dimensions[letter].width or 10.0) + extra_w, 1
+                    )
+
+            # Anchor with 4px inset from top-left cell border so black borders stay 100% visible
+            pad_emu = pixels_to_EMU(4)
+            marker = AnchorMarker(col=c0 - 1, colOff=pad_emu, row=r0 - 1, rowOff=pad_emu)
+            size = XDRPositiveSize2D(cx=pixels_to_EMU(w_px), cy=pixels_to_EMU(h_px))
+            xl_img.anchor = OneCellAnchor(_from=marker, ext=size)
+            ws.add_image(xl_img)
         except Exception:
             continue
 

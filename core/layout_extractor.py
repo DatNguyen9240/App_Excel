@@ -494,8 +494,19 @@ def _extract_page_images(
             if _already_covered(bbox):
                 continue
             try:
-                pix = fitz_page.get_pixmap(clip=rect, dpi=160)
-                png_b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
+                # Extract clean embedded raster image directly (avoids capturing adjacent PDF table borders)
+                extracted = fitz_page.parent.extract_image(xref) if fitz_page.parent else None
+                if extracted and extracted.get("image"):
+                    from PIL import Image
+
+                    pil_img = Image.open(io.BytesIO(extracted["image"])).convert("RGBA")
+                    buf = io.BytesIO()
+                    pil_img.save(buf, format="PNG")
+                    png_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                else:
+                    inset = pymupdf.Rect(rect.x0 + 1.5, rect.y0 + 1.5, rect.x1 - 1.5, rect.y1 - 1.5)
+                    pix = fitz_page.get_pixmap(clip=inset if inset.width > 8 and inset.height > 8 else rect, dpi=160)
+                    png_b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
                 images.append({"bbox": bbox, "png_b64": png_b64})
                 seen_rects.append(bbox)
             except Exception:
