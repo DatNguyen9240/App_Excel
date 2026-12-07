@@ -333,6 +333,11 @@ kbd {
   flex-shrink: 0;
 }
 
+.pdf-chip.doc-chip {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
 .queue-item-info {
   min-width: 0;
   flex: 1;

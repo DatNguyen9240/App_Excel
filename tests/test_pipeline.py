@@ -541,6 +541,49 @@ def test_fastapi_endpoints(tmp_dir: Path, sample_pdfs: dict[str, Path]) -> None:
     print("[PASS] test_fastapi_endpoints")
 
 
+def test_docx_to_excel_conversion(tmp_dir: Path) -> None:
+    from docx import Document
+
+    docx_path = tmp_dir / "sample_word.docx"
+    doc = Document()
+    doc.add_paragraph("Sơ yếu lý lịch sản xuất")
+    tbl = doc.add_table(rows=3, cols=3)
+    tbl.cell(0, 0).merge(tbl.cell(0, 1))
+    tbl.cell(0, 0).text = "Tên sản phẩm"
+    tbl.cell(0, 2).text = "Số lượng"
+    tbl.cell(1, 0).text = "00123"
+    tbl.cell(1, 1).text = "Bàn phím cơ"
+    tbl.cell(1, 2).text = "1.500"
+    tbl.cell(2, 0).text = "00456"
+    tbl.cell(2, 1).text = "Chuột"
+    tbl.cell(2, 2).text = "250"
+    doc.save(str(docx_path))
+
+    client = TestClient(app)
+    r_ext = client.post(
+        "/api/extract-stateless",
+        files={"file": (docx_path.name, docx_path.read_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        data={"mode": "exact_layout"},
+    )
+    assert r_ext.status_code == 200, r_ext.text
+    payload = r_ext.json()
+    assert payload["pdf_type"] == "docx"
+    assert payload["total_rows"] >= 4
+
+    r_exp = client.post(
+        "/api/export-stateless",
+        json={"results": [payload], "output_mode": "separate", "bundle_name": "WordOut"},
+    )
+    assert r_exp.status_code == 200
+    wb = load_workbook(io.BytesIO(r_exp.content))
+    ws = wb.active
+    assert len(ws.merged_cells.ranges) >= 2
+    vals = [str(c.value) for row in ws.iter_rows() for c in row if c.value is not None]
+    assert any("Sơ yếu lý lịch sản xuất" in v for v in vals)
+    assert any("00123" in v for v in vals)
+    print("[PASS] test_docx_to_excel_conversion")
+
+
 def test_stateless_vercel_endpoints(sample_pdfs: dict[str, Path]) -> None:
     client = TestClient(app)
 
@@ -614,6 +657,7 @@ def main() -> None:
         test_card_id_vector_barcode(tmp_dir)
         test_fastapi_endpoints(tmp_dir, sample_pdfs)
         test_stateless_vercel_endpoints(sample_pdfs)
+        test_docx_to_excel_conversion(tmp_dir)
     print("\nALL TESTS PASSED SUCCESSFULLY!")
 
 

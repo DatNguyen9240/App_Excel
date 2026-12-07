@@ -139,8 +139,11 @@ def parse_paths_from_text(text: str) -> list[str]:
     return found
 
 
+SUPPORTED_EXTENSIONS = (".pdf", ".docx", ".doc")
+
+
 def expand_pdf_paths(raw_paths: list[str], max_files: int = 500) -> dict[str, Any]:
-    """Expand folders, filter to .pdf files, and deduplicate while preserving order."""
+    """Expand folders, filter to supported (.pdf/.docx/.doc) files, and deduplicate while preserving order."""
     pdf_paths: list[str] = []
     seen: set[str] = set()
     skipped_non_pdf = 0
@@ -156,7 +159,7 @@ def expand_pdf_paths(raw_paths: list[str], max_files: int = 500) -> dict[str, An
         norm = os.path.normcase(abs_path)
         if not os.path.isfile(abs_path):
             return
-        if not abs_path.lower().endswith(".pdf"):
+        if not abs_path.lower().endswith(SUPPORTED_EXTENSIONS):
             skipped_non_pdf += 1
             return
         if norm not in seen:
@@ -176,7 +179,7 @@ def expand_pdf_paths(raw_paths: list[str], max_files: int = 500) -> dict[str, An
                         truncated = True
                         break
                     full = os.path.join(root, fname)
-                    if fname.lower().endswith(".pdf"):
+                    if fname.lower().endswith(SUPPORTED_EXTENSIONS):
                         _try_add(full)
                 if truncated:
                     break

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PDF to Excel Studio — Chuyển đổi hàng loạt & Ctrl+V nhiều file</title>
+  <title>PDF & Word to Excel Studio — Chuyển đổi hàng loạt & Ctrl+V nhiều file</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -21,8 +21,8 @@
           </svg>
         </div>
         <div>
-          <h1>PDF → Excel Studio</h1>
-          <p class="subtitle">Chuyển đổi hàng loạt PDF sang Excel chuẩn bảng — Hỗ trợ <kbd>Ctrl</kbd>+<kbd>V</kbd> dán nhiều file cùng lúc</p>
+          <h1>PDF &amp; Word → Excel Studio</h1>
+          <p class="subtitle">Chuyển đổi hàng loạt PDF / Word (.docx, .doc) sang Excel — Hỗ trợ <kbd>Ctrl</kbd>+<kbd>V</kbd> dán nhiều file cùng lúc</p>
         </div>
       </div>
       <div class="topbar-actions">
@@ -49,9 +49,9 @@
               <path d="m9 14 3-3 3 3"/>
             </svg>
           </div>
-          <h2 id="dropzoneTitle">Dán nhiều file PDF bằng <kbd>Ctrl</kbd>+<kbd>V</kbd></h2>
+          <h2 id="dropzoneTitle">Dán nhiều file PDF / Word bằng <kbd>Ctrl</kbd>+<kbd>V</kbd></h2>
           <p class="dropzone-hint" id="dropzoneHint">
-            Copy nhiều file PDF (hoặc cả thư mục) trong Windows Explorer rồi bấm <strong>Ctrl+V</strong> ở bất kỳ đâu trên trang này — hoặc kéo thả vào đây.
+            Copy nhiều file PDF, Word (.docx, .doc) hoặc cả thư mục trong Windows Explorer rồi bấm <strong>Ctrl+V</strong> ở bất kỳ đâu trên trang này — hoặc kéo thả vào đây.
           </p>
           <div class="dropzone-buttons">
             <button type="button" class="btn btn-primary" id="btnPasteClipboard">
@@ -67,10 +67,10 @@
                 <polyline points="17 8 12 3 7 8"/>
                 <line x1="12" y1="3" x2="12" y2="15"/>
               </svg>
-              Chọn file PDF
+              Chọn file PDF / Word
             </button>
           </div>
-          <input type="file" id="fileInput" accept=".pdf,application/pdf" multiple hidden />
+          <input type="file" id="fileInput" accept=".pdf,.docx,.doc,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword" multiple hidden />
         </div>
 
         <!-- Optional path paste box -->

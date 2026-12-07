@@ -107,9 +107,9 @@ function applyRuntimeUI() {
     btnPasteClipboard.classList.add("hidden");
     btnPickFiles.classList.remove("btn-outline");
     btnPickFiles.classList.add("btn-primary");
-    dropzoneTitle.innerHTML = "Kéo thả hoặc chọn nhiều file PDF cùng lúc";
+    dropzoneTitle.innerHTML = "Kéo thả hoặc chọn nhiều file PDF / Word cùng lúc";
     dropzoneHint.innerHTML =
-      `Hỗ trợ kéo thả hàng loạt, chọn nhiều file hoặc bấm <strong>Ctrl+V</strong> trên trình duyệt (tối đa ${state.maxUploadMb} MB/file trên Vercel).`;
+      `Hỗ trợ kéo thả hàng loạt PDF, Word (.docx), chọn nhiều file hoặc bấm <strong>Ctrl+V</strong> trên trình duyệt (tối đa ${state.maxUploadMb} MB/file trên Vercel).`;
   } else {
     serverStatus.textContent = "Sẵn sàng (Local)";
   }
@@ -181,10 +181,19 @@ function renderQueue() {
   queueList.innerHTML = state.files
     .map((f) => {
       let typeTag = "";
+      const isDocx = f.pdf_type === "docx" || f.filename.toLowerCase().endsWith(".docx");
+      const isDoc = f.pdf_type === "doc" || f.filename.toLowerCase().endsWith(".doc");
+      const chipLabel = isDocx ? "DOCX" : isDoc ? "DOC" : "PDF";
+      const chipClass = isDocx || isDoc ? "pdf-chip doc-chip" : "pdf-chip";
+
       if (f.pdf_type === "scanned") {
         typeTag = `<span class="tag tag-scanned">PDF Scan</span>`;
       } else if (f.pdf_type === "mixed") {
         typeTag = `<span class="tag tag-mixed">Hỗn hợp</span>`;
+      } else if (isDocx) {
+        typeTag = `<span class="tag tag-mixed">Word DOCX</span>`;
+      } else if (isDoc) {
+        typeTag = `<span class="tag tag-mixed">Word DOC</span>`;
       } else if (f.pdf_type === "text") {
         typeTag = `<span class="tag tag-text">Text PDF</span>`;
       } else {
@@ -193,12 +202,12 @@ function renderQueue() {
 
       const sourceLabel =
         f.source === "clipboard" ? "Clipboard" : f.source === "path" ? "Đường dẫn" : "Upload";
-      const pageSpan = f.page_count ? `<span>${f.page_count} trang</span><span>•</span>` : "";
+      const pageSpan = f.page_count ? `<span>${f.page_count} ${isDocx || isDoc ? "bảng" : "trang"}</span><span>•</span>` : "";
 
       return `
         <div class="queue-item" data-id="${escapeHtml(f.id)}">
           <div class="queue-item-left">
-            <div class="pdf-chip">PDF</div>
+            <div class="${chipClass}">${chipLabel}</div>
             <div class="queue-item-info">
               <div class="queue-item-name" title="${escapeHtml(f.filename)}">${escapeHtml(f.filename)}</div>
               <div class="queue-item-sub">
@@ -245,7 +254,7 @@ function addFilesLocallyForCloud(fileList, source = "upload") {
   let skippedTooLarge = 0;
 
   for (const file of arr) {
-    if (!file.name.toLowerCase().endsWith(".pdf")) {
+    if (!/\.(pdf|docx|doc)$/i.test(file.name)) {
       skippedNonPdf++;
       continue;
     }
@@ -482,7 +491,7 @@ async function convertBatchCloud(selectedOutput) {
   ).padStart(2, "0")}`;
   const bundleName =
     validResults.length === 1
-      ? validResults[0].filename.replace(/\.pdf$/i, "")
+      ? validResults[0].filename.replace(/\.(pdf|docx|doc)$/i, "")
       : `PDF_to_Excel_${stamp}`;
 
   const { blob, filename } = await exportStatelessBlob(validResults, selectedOutput, bundleName);
@@ -536,7 +545,7 @@ async function convertBatchCloud(selectedOutput) {
     selectedOutput === "separate" && validResults.length > 1
       ? validResults.map((r, idx) => ({
           index: idx,
-          filename: r.filename.replace(/\.pdf$/i, ".xlsx"),
+          filename: r.filename.replace(/\.(pdf|docx|doc)$/i, ".xlsx"),
           cloudIndex: idx,
         }))
       : [];
@@ -947,7 +956,7 @@ individualDownloads.addEventListener("click", async (e) => {
   if (!extracted) return;
 
   try {
-    const stem = extracted.filename.replace(/\.pdf$/i, "");
+    const stem = extracted.filename.replace(/\.(pdf|docx|doc)$/i, "");
     const { blob, filename } = await exportStatelessBlob([extracted], "separate", stem);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");

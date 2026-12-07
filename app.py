@@ -25,10 +25,12 @@ from pydantic import BaseModel
 
 from core.clipboard_win import (
     IS_WINDOWS,
+    SUPPORTED_EXTENSIONS,
     expand_pdf_paths,
     parse_paths_from_text,
     read_pdf_files_from_clipboard,
 )
+from core.docx_extractor import extract_docx, inspect_docx
 from core.excel_writer import write_batch_to_excel
 from core.pdf_extractor import ExtractionOptions, extract_pdf, inspect_pdf
 
@@ -100,6 +102,22 @@ def _content_disposition_header(filename: str) -> str:
     return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
+def _is_word_file(path_or_name: str) -> bool:
+    return path_or_name.lower().endswith((".docx", ".doc"))
+
+
+def _inspect_document(file_path: str) -> dict[str, Any]:
+    if _is_word_file(file_path):
+        return inspect_docx(file_path)
+    return inspect_pdf(file_path)
+
+
+def _extract_document(file_path: str, opts: ExtractionOptions) -> dict[str, Any]:
+    if _is_word_file(file_path):
+        return extract_docx(file_path, opts)
+    return extract_pdf(file_path, opts)
+
+
 def _register_pdf(file_path: str, source: str, display_name: str | None = None) -> dict[str, Any]:
     abs_path = os.path.abspath(file_path)
     norm = os.path.normcase(abs_path)
@@ -109,7 +127,7 @@ def _register_pdf(file_path: str, source: str, display_name: str | None = None) 
             if os.path.normcase(existing["path"]) == norm:
                 return existing
 
-    info = inspect_pdf(abs_path)
+    info = _inspect_document(abs_path)
     file_id = uuid.uuid4().hex[:12]
     entry = {
         "id": file_id,
@@ -159,9 +177,9 @@ async def extract_stateless(
 ) -> dict[str, Any]:
     """Extract tables from a single uploaded PDF in a fully stateless request."""
     orig_name = os.path.basename(file.filename or "document.pdf")
-    if not orig_name.lower().endswith(".pdf"):
+    if not orig_name.lower().endswith(SUPPORTED_EXTENSIONS):
         await file.close()
-        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ file định dạng .PDF.")
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ file .PDF, .DOCX hoặc .DOC.")
 
     content = await file.read()
     await file.close()
@@ -180,12 +198,13 @@ async def extract_stateless(
         gemini_model=gemini_model,
     )
 
+    ext = os.path.splitext(orig_name)[1].lower() or ".pdf"
     with tempfile.TemporaryDirectory(prefix="pdf_extract_") as tmp_dir:
-        tmp_pdf = os.path.join(tmp_dir, "input.pdf")
-        with open(tmp_pdf, "wb") as f:
+        tmp_doc = os.path.join(tmp_dir, f"input{ext}")
+        with open(tmp_doc, "wb") as f:
             f.write(content)
         try:
-            res = extract_pdf(tmp_pdf, opts)
+            res = _extract_document(tmp_doc, opts)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Lỗi đọc {orig_name}: {exc}") from exc
 
@@ -305,7 +324,7 @@ async def upload_pdfs(files: list[UploadFile] = File(...)) -> dict[str, Any]:
 
     for up in files:
         orig_name = os.path.basename(up.filename or "document.pdf")
-        if not orig_name.lower().endswith(".pdf"):
+        if not orig_name.lower().endswith(SUPPORTED_EXTENSIONS):
             skipped_non_pdf += 1
             await up.close()
             continue
@@ -314,7 +333,8 @@ async def upload_pdfs(files: list[UploadFile] = File(...)) -> dict[str, Any]:
         counter = 2
         while target_path.exists():
             stem = Path(orig_name).stem
-            target_path = batch_dir / f"{stem}_{counter}.pdf"
+            ext = Path(orig_name).suffix
+            target_path = batch_dir / f"{stem}_{counter}{ext}"
             counter += 1
 
         try:
@@ -383,7 +403,7 @@ def convert_batch(req: ConvertRequest) -> dict[str, Any]:
 
     for entry in selected_entries:
         try:
-            res = extract_pdf(entry["path"], opts)
+            res = _extract_document(entry["path"], opts)
             res["file_id"] = entry["id"]
             res["filename"] = entry["filename"]
             extraction_results.append(res)
