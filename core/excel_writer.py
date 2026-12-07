@@ -254,10 +254,33 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
     for r_idx, h_val in row_min_heights.items():
         ws.row_dimensions[r_idx].height = round(h_val, 1)
 
-    # 6. Configure Print Setup (tight margins + centered + fit-to-1-page-wide + match PDF page breaks)
-    for br_row in layout.get("page_break_rows") or []:
-        if 1 <= int(br_row) < len(row_heights_pt):
-            ws.row_breaks.append(Break(id=int(br_row)))
+    # 6. Configure Print Setup (tight margins + centered + fit-to-1-page-wide + balanced 2-sided break)
+    total_rows = len(row_heights_pt)
+    if is_long_multipage and total_rows > 0:
+        # Find a clean non-merged row boundary around ~56% of total height (so Page 1 fills nicely with no big white gap)
+        merged_spans = [(m.min_row, m.max_row) for m in ws.merged_cells.ranges]
+        cum_heights: list[float] = []
+        running = 0.0
+        for r_idx in range(1, total_rows + 1):
+            running += float(ws.row_dimensions[r_idx].height or 15.0)
+            cum_heights.append(running)
+        target_h = min(running * 0.56, 915.0)
+        best_break = None
+        best_diff = float("inf")
+        for r_idx in range(10, total_rows - 4):
+            # Never break inside a merged vertical cell!
+            if any(mr0 <= r_idx < mr1 for mr0, mr1 in merged_spans):
+                continue
+            diff = abs(cum_heights[r_idx - 1] - target_h)
+            if diff < best_diff:
+                best_diff = diff
+                best_break = r_idx
+        if best_break:
+            ws.row_breaks.append(Break(id=best_break))
+    else:
+        for br_row in layout.get("page_break_rows") or []:
+            if 1 <= int(br_row) < total_rows:
+                ws.row_breaks.append(Break(id=int(br_row)))
 
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     ws.page_setup.paperSize = ws.PAPERSIZE_A5
