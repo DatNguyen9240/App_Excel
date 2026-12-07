@@ -277,21 +277,28 @@ def _write_exact_layout_to_sheet(ws: Any, layout: dict[str, Any]) -> None:
                 best_break = r_idx
         if best_break:
             ws.row_breaks.append(Break(id=best_break))
-            # Stretch Page 1 step rows slightly to fill the bottom of A5 cleanly with minimal white space
+            # Stretch step rows on Page 1 & Page 2 so both sides fill A5 cleanly without leaving bottom white space
             total_w_chars = sum(
                 float(ws.column_dimensions[get_column_letter(c)].width or 8.0)
                 for c in range(1, num_cols + 1)
             )
-            # A5 printable aspect ratio (height/width): 7.91" / 5.59" ≈ 1.415; 1 char ≈ 5.25pt
-            est_p1_capacity_pt = (total_w_chars * 5.25) * 1.415 * 0.97
-            p1_actual_pt = cum_heights[best_break - 1]
-            slack_pt = est_p1_capacity_pt - p1_actual_pt
-            if 8.0 < slack_pt < 90.0:
-                stretch_rows = [r for r in range(20, best_break + 1) if (ws.row_dimensions[r].height or 0) >= 20.0]
-                if stretch_rows:
-                    add_each = min(4.0, slack_pt / len(stretch_rows))
-                    for r in stretch_rows:
-                        ws.row_dimensions[r].height = round(float(ws.row_dimensions[r].height) + add_each, 1)
+            # In Excel, 1 char + cell padding across many columns ≈ 5.75pt; A5 printable H/W ≈ 1.415
+            est_page_capacity_pt = (total_w_chars * 5.75) * 1.415 * 0.96
+
+            def _stretch_range(r_start: int, r_end: int, cap_pt: float) -> None:
+                cur_h = sum(float(ws.row_dimensions[r].height or 15.0) for r in range(r_start, r_end + 1))
+                slack = cap_pt - cur_h
+                if slack > 10.0:
+                    targets = [
+                        r for r in range(r_start, r_end + 1) if (ws.row_dimensions[r].height or 0) >= 20.0
+                    ]
+                    if targets:
+                        add_each = min(14.0, slack / len(targets))
+                        for r in targets:
+                            ws.row_dimensions[r].height = round(float(ws.row_dimensions[r].height) + add_each, 1)
+
+            _stretch_range(1, best_break, est_page_capacity_pt)
+            _stretch_range(best_break + 1, total_rows, est_page_capacity_pt * 0.96)
     else:
         for br_row in layout.get("page_break_rows") or []:
             if 1 <= int(br_row) < total_rows:
